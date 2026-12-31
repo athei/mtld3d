@@ -23,7 +23,7 @@ use mtld3d_core::{
     draw_data::VsSourceView,
     dxso::{
         DxsoProgram, FF_VS_PALETTE_BASE_ROW, LinkInputs, MAX_VERTEX_BLEND_MATRIX_INDEX,
-        ProgramReads, SemanticSet,
+        ProgramReads, SemanticSet, VariantFlags,
     },
     encoder_packet::NativeVbibRetention,
     format::map_d3d_format,
@@ -3815,8 +3815,8 @@ impl FrameEncoder {
         self.pass_state.current_color_sample_count()
     }
 
-    /// The `VariantKey::multisampled` of a draw into the bound target, always 0 under MSL.
-    pub const fn multisampled_key(&self) -> u8 {
+    /// The `VariantFlags::MULTISAMPLED` of a draw into the bound target, never set under MSL.
+    pub const fn multisampled_key(&self) -> VariantFlags {
         self.pass_state.multisampled_key()
     }
 

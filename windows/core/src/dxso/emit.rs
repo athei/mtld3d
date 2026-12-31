@@ -43,11 +43,12 @@ use super::{
 bitflags::bitflags! {
     /// Per-variant boolean features folded into the PS shader cache key.
     ///
-    /// The shader cache stores the bits, so a flag never moves, and a bit that
-    /// format 23 has stored is never used again for another flag.
+    /// The shader cache stores the low byte, so a flag in it never moves, and a bit
+    /// that format 23 has stored is never used again for another flag. The flags
+    /// above it have a tag of their own there each.
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
     #[repr(transparent)]
-    pub struct VariantFlags: u8 {
+    pub struct VariantFlags: u16 {
         /// Table-fog source select, only meaningful when `fog_table_mode != 0`.
         ///
         /// Clear otherwise, to avoid variant churn: clear = pixel depth
@@ -130,6 +131,19 @@ bitflags::bitflags! {
         /// target whose mask is not already all-ones, so single-sampled draws
         /// keep their existing libraries. Folded into the PS cache key.
         const SAMPLE_MASK = 1 << 6;
+        /// The PS blends the interpolated vertex fog factor.
+        ///
+        /// Clear under table fog. The vertex formula lives in
+        /// `FfVsKey::fog_mode`, which the PS never reads.
+        const VERTEX_FOG = 1 << 8;
+        /// A shader in AIR drawn into a target with several samples per pixel.
+        ///
+        /// The AIR emitter then keeps the inputs D3D9 names to the covered part of
+        /// a pixel, which costs GPU time and with one sample changes nothing. The
+        /// encoder sets it from the bound target, for a pixel shader that has such
+        /// an input. The MSL emitter reads every input at the centre and never
+        /// this flag. Part of the PS cache key.
+        const MULTISAMPLED = 1 << 9;
     }
 }
 
@@ -139,27 +153,26 @@ bitflags::bitflags! {
 ///
 /// `alpha_func` is the D3DCMP_* value for the alpha test, `D3DCMP_NEVER` to
 /// `D3DCMP_GREATEREQUAL`, or 0 for no test (a disabled test, `D3DCMP_ALWAYS`
-/// and an out-of-range value alike). `fog_mode` is 1 when the PS blends the
-/// interpolated vertex fog factor and 0 when it does not; the vertex formula
-/// lives in `FfVsKey::fog_mode`, which the PS never reads.
+/// and an out-of-range value alike).
 ///
 /// A programmable PS keys on the subset its program reads:
 /// [`super::ProgramReads::narrow_ps_variant`] clears the rest per draw.
 // Copy is required by the encoder's pass-specific key adjustment and cache-key probes.
 // The key contains only narrow masks and flags; no resource or heap storage is copied.
+// Three words: a draw copies the key several times, and with a size that is no
+// multiple of eight every copy waits for the stores of the one before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
 pub struct VariantKey {
     pub alpha_func: u8,
-    pub fog_mode: u8,
     /// Per-pixel ("table") fog — `D3DRS_FOGTABLEMODE`.
     ///
     /// Set when fog is enabled and the table mode isn't NONE: 1 = EXP,
     /// 2 = EXP2, 3 = LINEAR (`D3DFOG_*`). Non-zero makes the PS compute the fog
     /// factor per-pixel from the rasterizer position (the interpolated
-    /// `in.fog.x` vertex factor is ignored); `fog_mode` is 0 in that case. Fog
-    /// params arrive in `fog_data[1]` = (start, end, density, depth-bias) on
-    /// buffer 13.
+    /// `in.fog.x` vertex factor is ignored); [`VariantFlags::VERTEX_FOG`] is
+    /// clear in that case. Fog params arrive in `fog_data[1]` = (start, end,
+    /// density, depth-bias) on buffer 13.
     pub fog_table_mode: u8,
     /// Bit `i` set ⇒ the bound vertex shader outputs the PS's `i`-th extra input semantic.
     ///
@@ -171,6 +184,16 @@ pub struct VariantKey {
     /// encoder derives it from the draw's two shaders; the API sends zero.
     /// Part of the PS cache key.
     pub linked_input_mask: u8,
+    /// Bit `i` set ⇒ texture stage `i` has `D3DTTFF_PROJECTED`.
+    ///
+    /// The fixed-function and `ps_1_0`..`ps_1_3` pixel pipelines apply an
+    /// IMPLICIT per-pixel projective divide (coord ÷ its `.w`) before sampling
+    /// that stage; `ps_1_4` projects via DZ/DW modifiers and `ps_2_0`+ ignore
+    /// TTFF, so the SM1 emitter consumes this only for `shader_minor < 4`.
+    /// Folded in at draw time (the FF PS uses its own `FfPsKey` mask), and
+    /// for a programmable PS only for the stages an instruction projects
+    /// that are not bound to a cube. Part of the PS cache key.
+    pub tt_projected_mask: u8,
     /// Bit `i` set ⇒ sampler slot `i` is bound to a depth-format texture.
     ///
     /// The PS emitter outputs `depth2d<float>` for that slot and wraps
@@ -216,16 +239,6 @@ pub struct VariantKey {
     /// shader samples, from the stages' filters, as it does the LOD-bias
     /// table; the API thread leaves it zero. Part of the PS cache key.
     pub point_filter_mask: u16,
-    /// Bit `i` set ⇒ texture stage `i` has `D3DTTFF_PROJECTED`.
-    ///
-    /// The fixed-function and `ps_1_0`..`ps_1_3` pixel pipelines apply an
-    /// IMPLICIT per-pixel projective divide (coord ÷ its `.w`) before sampling
-    /// that stage; `ps_1_4` projects via DZ/DW modifiers and `ps_2_0`+ ignore
-    /// TTFF, so the SM1 emitter consumes this only for `shader_minor < 4`.
-    /// Folded in at draw time (the FF PS uses its own `FfPsKey` mask), and
-    /// for a programmable PS only for the stages an instruction projects
-    /// that are not bound to a cube. Part of the PS cache key.
-    pub tt_projected_mask: u8,
     /// Bit `i` set ⇒ colour attachment `i` is present in the render pass and the PS writes `oCi`.
     ///
     /// The programmable PS exports `[[color(i)]]` only for attachments that
@@ -254,24 +267,12 @@ pub struct VariantKey {
     ///
     /// See [`VariantFlags`].
     pub flags: VariantFlags,
-    /// 1 for a shader in AIR drawn into a target with several samples per pixel, 0 otherwise.
-    ///
-    /// The AIR emitter then keeps the inputs D3D9 names to the covered part of
-    /// a pixel, which costs GPU time and with one sample changes nothing. The
-    /// encoder sets it from the bound target, for a pixel shader that has such
-    /// an input. The MSL emitter reads every input at the centre and never
-    /// this field. A byte of its own, since [`VariantFlags`] is full. Part of
-    /// the PS cache key.
-    pub multisampled: u8,
-    /// Fills the record up to its alignment; always zero and never stored.
-    pub reserved: u8,
 }
 
 impl VariantKey {
     /// The [`Default`] key, usable in a `const`.
     pub const DEFAULT: Self = Self {
         alpha_func: 0,
-        fog_mode: 0,
         fog_table_mode: 0,
         linked_input_mask: 0,
         depth_sampler_mask: 0,
@@ -286,8 +287,6 @@ impl VariantKey {
         color_out_mask: 0,
         sample_mask: 0,
         flags: VariantFlags::empty(),
-        multisampled: 0,
-        reserved: 0,
     };
 }
 
@@ -301,7 +300,6 @@ impl Default for VariantKey {
 impl core::hash::Hash for VariantKey {
     fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
         core::hash::Hash::hash(&self.alpha_func, state);
-        core::hash::Hash::hash(&self.fog_mode, state);
         core::hash::Hash::hash(&self.fog_table_mode, state);
         core::hash::Hash::hash(&self.depth_sampler_mask, state);
         core::hash::Hash::hash(&self.depth_fetch_mask, state);
@@ -316,7 +314,6 @@ impl core::hash::Hash for VariantKey {
         core::hash::Hash::hash(&self.sample_mask, state);
         core::hash::Hash::hash(&self.flags, state);
         core::hash::Hash::hash(&self.linked_input_mask, state);
-        core::hash::Hash::hash(&self.multisampled, state);
     }
 }
 
@@ -944,7 +941,7 @@ fn emit_vs_function(
         let _ = writeln!(out, "    out.texcoord{i} = float4(0.0);");
     }
     // Default-initialize fog to 1.0 (unfogged) so shaders that never write
-    // oFog pair safely with the FF PS fog-blend (variant.fog_mode != 0
+    // oFog pair safely with the FF PS fog-blend (`VERTEX_FOG`
     // would read garbage otherwise). Writes to oFog land here too, via
     // register_write_target's RastOut 1 → "out.fog" mapping.
     w(out, "    out.fog = float4(1.0);\n");
@@ -1628,7 +1625,7 @@ fn emit_ps_function(
 /// the `fog_data` buffer-13 binding in both the FF and programmable PS
 /// emitters.
 pub const fn fog_blend_active(variant: VariantKey) -> bool {
-    variant.fog_mode != 0 || variant.fog_table_mode != 0
+    variant.flags.contains(VariantFlags::VERTEX_FOG) || variant.fog_table_mode != 0
 }
 
 /// Emit the end-of-PS fog blend into `target` (an lvalue such as `oC0` or `current`).

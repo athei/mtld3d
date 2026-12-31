@@ -94,7 +94,10 @@ pub fn passes(function: u32, alpha: Number, reference: Number) -> Truth {
 /// How much of the colour fog leaves, if there is fog.
 fn fog_factor(variant: VariantKey, raster: &Raster, inputs: &Inputs) -> Option<Number> {
     if variant.fog_table_mode == 0 {
-        return (variant.fog_mode != 0).then(|| raster.fog.saturate());
+        return variant
+            .flags
+            .contains(VariantFlags::VERTEX_FOG)
+            .then(|| raster.fog.saturate());
     }
     let [start, end, density, bias] = inputs.fog[1].map(Number::from);
     let depth = if variant.flags.contains(VariantFlags::FOG_SOURCE_W) {

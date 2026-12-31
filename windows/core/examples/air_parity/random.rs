@@ -227,7 +227,7 @@ fn variant(random: &mut Random) -> VariantKey {
         ..VariantKey::default()
     };
     match below(random, 4) {
-        0 => key.fog_mode = 1,
+        0 => key.flags.insert(VariantFlags::VERTEX_FOG),
         1 => {
             key.fog_table_mode = 1 + below(random, 3);
             let reads_w = once_in(random, 2);

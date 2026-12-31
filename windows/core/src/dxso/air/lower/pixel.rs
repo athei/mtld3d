@@ -77,10 +77,10 @@ pub fn lower<'a>(
 
     let builder = &mut *workspace.builder;
     builder.begin(Stage::Pixel);
-    let covered = if variant.multisampled == 0 {
-        None
-    } else {
+    let covered = if variant.flags.contains(VariantFlags::MULTISAMPLED) {
         Covered::of(program)
+    } else {
+        None
     };
     let members = covered.as_ref().map_or(0, Covered::members);
     let mut varyings = Varyings::declare(builder, variant, members);
@@ -161,16 +161,13 @@ pub fn lower<'a>(
 ///
 /// Without one its AIR is the same for a target with several samples per
 /// pixel. Model 1 has no `_centroid` and reads its colours at the centre.
-/// `is_flat` is for flat colours, which are those of a corner.
 #[must_use]
-pub fn reads_covered_inputs(program: &DxsoProgram, is_flat: bool) -> bool {
-    let uncovered = if is_flat { 0b11 << COLOR } else { 0 };
+pub fn reads_covered_inputs(program: &DxsoProgram) -> bool {
     let is_extra = |element: Element| fixed_member(element.semantic).is_none();
     program.shader_type == ShaderType::Pixel
         && program.major >= 2
-        && Covered::of(program).is_some_and(|covered| {
-            covered.members() & !uncovered != 0 || covered.semantics().any(is_extra)
-        })
+        && Covered::of(program)
+            .is_some_and(|covered| covered.members() != 0 || covered.semantics().any(is_extra))
 }
 
 /// What a shader reads at a covered place of the pixel.

@@ -771,7 +771,6 @@ fn damaged_bytecode_does_not_panic() {
             let byte = |random: &mut Random| u8::try_from(random.below(256)).expect("8 bits");
             let variant = VariantKey {
                 alpha_func: byte(&mut random) % 12,
-                fog_mode: byte(&mut random) % 3,
                 fog_table_mode: byte(&mut random) % 6,
                 linked_input_mask: byte(&mut random),
                 depth_sampler_mask: mask(&mut random),
@@ -780,7 +779,7 @@ fn damaged_bytecode_does_not_panic() {
                 color_out_mask: byte(&mut random),
                 tt_projected_mask: byte(&mut random),
                 cube_sampler_mask: mask(&mut random),
-                flags: VariantFlags::from_bits_retain(byte(&mut random)),
+                flags: VariantFlags::from_bits_retain(mask(&mut random)),
                 ..VariantKey::default()
             };
             let kinds = VsSamplerKinds::default();

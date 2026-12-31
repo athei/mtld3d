@@ -5,7 +5,9 @@ use super::{
     scene::{PixelShader, VertexShader},
     *,
 };
-use crate::dxso::{FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, decl_passthrough_code};
+use crate::dxso::{
+    FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, VariantFlags, decl_passthrough_code,
+};
 
 /// A vertex shader that packs several semantics into its outputs.
 fn packing_vertex_shader() -> Program {
@@ -175,7 +177,7 @@ fn fixed_stages_link_with_programs_and_each_other() {
     let vertex = VertexShader::Fixed(&vertex_key);
     let pixel = PixelShader::Fixed(&pixel_key);
     let fogged = VariantKey {
-        fog_mode: 1,
+        flags: VariantFlags::VERTEX_FOG,
         ..VariantKey::DEFAULT
     };
     let unlinked = VariantKey {

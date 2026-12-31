@@ -68,7 +68,7 @@ fn fog_color_bytes_empty_when_fog_off() {
     let mut states = rs();
     states[D3DRS_FOGCOLOR as usize] = 0xFFFF_00FF;
     let variant = VariantKey::default();
-    assert_eq!(variant.fog_mode, 0);
+    assert!(!variant.flags.contains(VariantFlags::VERTEX_FOG));
     assert_eq!(build_fog_color_bytes(&states, variant).1, 0);
 }
 
@@ -104,7 +104,10 @@ fn table_fog_wins_over_vertex_mode_and_keys_source_on_projection() {
     // Identity projection (4th column (0,0,0,1)) = orthographic → Z source.
     let mut ff = FfState::new();
     let variant = ff.variant_key(&states, false, true);
-    assert_eq!(variant.fog_mode, 0, "table fog must zero the vertex mode");
+    assert!(
+        !variant.flags.contains(VariantFlags::VERTEX_FOG),
+        "table fog turns the vertex fog off"
+    );
     assert_eq!(variant.fog_table_mode, 3);
     assert!(
         !variant.flags.contains(VariantFlags::FOG_SOURCE_W),
@@ -124,13 +127,13 @@ fn table_fog_wins_over_vertex_mode_and_keys_source_on_projection() {
     // Table fog applies on the RHW path too.
     let variant = ff.variant_key(&states, true, true);
     assert_eq!(variant.fog_table_mode, 3);
-    assert_eq!(variant.fog_mode, 0);
+    assert!(!variant.flags.contains(VariantFlags::VERTEX_FOG));
 
     // Vertex fog only: no table mode, no source bit churn from the
     // (still perspective) projection.
     states[D3DRS_FOGTABLEMODE as usize] = 0;
     let variant = ff.variant_key(&states, false, true);
-    assert_eq!(variant.fog_mode, 1);
+    assert!(variant.flags.contains(VariantFlags::VERTEX_FOG));
     assert_eq!(variant.fog_table_mode, 0);
     assert!(!variant.flags.contains(VariantFlags::FOG_SOURCE_W));
 }
@@ -147,13 +150,12 @@ fn every_vertex_fog_mode_keys_the_pixel_variant_alike() {
     let ff = FfState::new();
     for mode in [D3DFOG_EXP, D3DFOG_EXP2, D3DFOG_LINEAR] {
         states[D3DRS_FOGVERTEXMODE as usize] = mode;
-        assert_eq!(
-            ff.variant_key(&states, false, true).fog_mode,
-            u8::try_from(mode).expect("a fog mode fits u8"),
-            "the API thread keys the formula as set"
-        );
         let variant = narrowed_variant(&ff, &states);
-        assert_eq!(variant.fog_mode, 1, "vertex fog mode {mode}");
+        assert_eq!(
+            variant.flags,
+            VariantFlags::VERTEX_FOG,
+            "vertex fog mode {mode}"
+        );
     }
 }
 
@@ -578,7 +580,7 @@ fn fog_color_bytes_two_rows_when_fog_on() {
     states[D3DRS_FOGDENSITY as usize] = 2.0f32.to_bits();
     states[D3DRS_DEPTHBIAS as usize] = 0.1f32.to_bits();
     let variant = VariantKey {
-        fog_mode: 3,
+        flags: VariantFlags::VERTEX_FOG,
         ..Default::default()
     };
     let (bytes, len) = build_fog_color_bytes(&states, variant);
@@ -3877,7 +3879,6 @@ fn ps_key_fields(key: &FfPsKey) -> Vec<KeyField> {
 fn variant_fields(variant: &VariantKey) -> Vec<KeyField> {
     let VariantKey {
         alpha_func,
-        fog_mode,
         fog_table_mode,
         linked_input_mask,
         depth_sampler_mask,
@@ -3892,12 +3893,9 @@ fn variant_fields(variant: &VariantKey) -> Vec<KeyField> {
         color_out_mask,
         sample_mask,
         flags,
-        multisampled,
-        reserved: _,
     } = *variant;
     let mut fields: Vec<KeyField> = [
         ("variant.alpha_func", u64::from(alpha_func)),
-        ("variant.fog_mode", u64::from(fog_mode)),
         ("variant.fog_table_mode", u64::from(fog_table_mode)),
         ("variant.linked_input_mask", u64::from(linked_input_mask)),
         ("variant.depth_sampler_mask", u64::from(depth_sampler_mask)),
@@ -3914,7 +3912,6 @@ fn variant_fields(variant: &VariantKey) -> Vec<KeyField> {
         ("variant.tt_projected_mask", u64::from(tt_projected_mask)),
         ("variant.color_out_mask", u64::from(color_out_mask)),
         ("variant.sample_mask", u64::from(sample_mask)),
-        ("variant.multisampled", u64::from(multisampled)),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_string(), name.to_string(), value))
@@ -4260,11 +4257,11 @@ fn no_two_fixed_function_pixel_keys_emit_one_shader() {
         ("variant.tt_projected_mask", draw),
         ("variant.color_out_mask", draw),
         ("variant.sample_mask", draw),
-        ("variant.multisampled", draw),
         ("variant.flags.NO_DEPTH_ATTACHMENT", draw),
         ("variant.flags.LOD_BIAS", draw),
         ("variant.flags.SAMPLE_MASK", draw),
         ("variant.flags.VPOS_SCALE", draw),
+        ("variant.flags.MULTISAMPLED", draw),
     ]);
 }
 

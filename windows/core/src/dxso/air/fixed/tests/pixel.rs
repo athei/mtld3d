@@ -255,7 +255,7 @@ fn a_highlight_is_added_before_the_fog() {
     let mut key = cascade([select(D3DTA_DIFFUSE)]);
     key.specular_add = true;
     let fogged = VariantKey {
-        fog_mode: 1,
+        flags: VariantFlags::VERTEX_FOG,
         ..PLAIN
     };
     // 0.1875 + 0.75, 0.375 + 0.25 and 0.625 + 0.5, which is limited.

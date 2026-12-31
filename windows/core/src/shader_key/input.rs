@@ -150,7 +150,6 @@ impl<P> ShaderInput<P> {
                 let VariantKey {
                     linked_input_mask,
                     alpha_func,
-                    fog_mode,
                     fog_table_mode,
                     depth_sampler_mask,
                     depth_fetch_mask,
@@ -164,13 +163,10 @@ impl<P> ShaderInput<P> {
                     color_out_mask,
                     sample_mask,
                     flags,
-                    multisampled,
-                    reserved: _,
                 } = *variant;
                 let mut fields = vec![
                     ("linked_input_mask", u64::from(linked_input_mask)),
                     ("alpha_func", u64::from(alpha_func)),
-                    ("fog_mode", u64::from(fog_mode)),
                     ("fog_table_mode", u64::from(fog_table_mode)),
                     ("depth_sampler_mask", u64::from(depth_sampler_mask)),
                     ("depth_fetch_mask", u64::from(depth_fetch_mask)),
@@ -183,7 +179,6 @@ impl<P> ShaderInput<P> {
                     ("tt_projected_mask", u64::from(tt_projected_mask)),
                     ("color_out_mask", u64::from(color_out_mask)),
                     ("sample_mask", u64::from(sample_mask)),
-                    ("multisampled", u64::from(multisampled)),
                 ];
                 fields.extend(
                     VariantFlags::all()

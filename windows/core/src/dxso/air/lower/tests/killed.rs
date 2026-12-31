@@ -4,7 +4,7 @@ use super::{
     program::{ADD, DSX, DSY, ENDIF, FRC, IFC, LESS, MOV, MUL, Reg, TEXKILL, TEXLD, VPOS, r, s},
     *,
 };
-use crate::dxso::{TextureType, air::tests::image::CLEAR};
+use crate::dxso::{TextureType, VariantFlags, air::tests::image::CLEAR};
 
 /// Instructions to add to a shader.
 type Code = fn(Program) -> Program;
@@ -76,7 +76,7 @@ fn a_texkill_changes_no_slope_behind_it() {
         ("dependent texld", &dependent),
     ];
     let several = VariantKey {
-        multisampled: 1,
+        flags: VariantFlags::MULTISAMPLED,
         ..VariantKey::default()
     };
     let targets: [(DeclUsage, &[&str], (VariantKey, usize)); 3] = [

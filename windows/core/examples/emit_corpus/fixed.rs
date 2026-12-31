@@ -1,7 +1,7 @@
 //! The synthetic keys of the fixed-function pipeline, shaped like the ones a game prewarms.
 
 use mtld3d_core::dxso::{
-    FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, VariantKey, tci_entry,
+    FfPsKey, FfStage, FfStageFlags, FfVsFlags, FfVsKey, VariantFlags, VariantKey, tci_entry,
 };
 use mtld3d_types::{
     D3DCMP_GREATEREQUAL, D3DFOG_LINEAR, D3DMCS_COLOR1, D3DMCS_COLOR2, D3DMCS_MATERIAL,
@@ -142,7 +142,11 @@ pub fn pixel_keys() -> Vec<(FfPsKey, VariantKey)> {
                         } else {
                             0
                         },
-                        fog_mode: if fog { narrow(D3DFOG_LINEAR) } else { 0 },
+                        flags: if fog {
+                            VariantFlags::VERTEX_FOG
+                        } else {
+                            VariantFlags::empty()
+                        },
                         ..VariantKey::default()
                     };
                     keys.push((ps_key(cascade, specular_add), variant));

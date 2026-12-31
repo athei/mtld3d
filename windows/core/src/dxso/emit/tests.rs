@@ -11,9 +11,7 @@ use mtld3d_shared::mtl::{
     PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT,
     VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
-use mtld3d_types::{
-    D3DFOG_LINEAR, D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTOP_DISABLE, D3DTOP_SELECTARG1,
-};
+use mtld3d_types::{D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTOP_DISABLE, D3DTOP_SELECTARG1};
 
 use super::{
     POS_FIXUP_MSL, VariantFlags, VariantKey, VsSamplerKinds, declared_ps_samplers,
@@ -1273,11 +1271,10 @@ fn ps2_vreg_input_maps_to_color_not_position() {
 }
 
 #[test]
-fn programmable_ps_emits_fog_blend_when_variant_fog_mode_set() {
+fn programmable_ps_emits_fog_blend_when_variant_has_vertex_fog() {
     let variant = VariantKey {
         linked_input_mask: 0,
         alpha_func: 0,
-        fog_mode: narrow(D3DFOG_LINEAR),
         fog_table_mode: 0,
         depth_sampler_mask: 0,
         depth_fetch_mask: 0,
@@ -1290,14 +1287,12 @@ fn programmable_ps_emits_fog_blend_when_variant_fog_mode_set() {
         point_filter_mask: 0,
         tt_projected_mask: 0,
         color_out_mask: 0,
-        flags: VariantFlags::empty(),
-        multisampled: 0,
-        reserved: 0,
+        flags: VariantFlags::VERTEX_FOG,
     };
     let msl = emit_pair_for_tests(&trivial_passthrough_vs(), &red_constant_ps(), variant);
     assert!(
         msl.contains("constant float4 *fog_data [[buffer(13)]]"),
-        "programmable PS must bind fog_data on slot 13 when fog_mode != 0:\n{msl}"
+        "programmable PS must bind fog_data on slot 13 under vertex fog:\n{msl}"
     );
     assert!(
         msl.contains("mix(fog_data[0].rgb, oC0.rgb, saturate(in.fog.x))"),
@@ -1306,7 +1301,7 @@ fn programmable_ps_emits_fog_blend_when_variant_fog_mode_set() {
 }
 
 #[test]
-fn programmable_ps_omits_fog_blend_when_variant_fog_mode_zero() {
+fn programmable_ps_omits_fog_blend_without_fog() {
     let msl = emit_pair_for_tests(
         &trivial_passthrough_vs(),
         &red_constant_ps(),
@@ -2208,17 +2203,14 @@ fn fog_msl_compiles_under_metal() {
         tt_projected_mask: 0,
     };
     let variants = [
-        (0u8, 1u8, false), // EXP, Z source
-        (0, 2, true),      // EXP2, W source
-        (0, 3, false),     // LINEAR, Z source
-        (0, 3, true),      // LINEAR, W source
-        (3, 0, false),     // vertex fog
+        (1, VariantFlags::empty()),      // EXP, Z source
+        (2, VariantFlags::FOG_SOURCE_W), // EXP2, W source
+        (3, VariantFlags::empty()),      // LINEAR, Z source
+        (3, VariantFlags::FOG_SOURCE_W), // LINEAR, W source
+        (0, VariantFlags::VERTEX_FOG),
     ];
-    for (fog_mode, fog_table_mode, fog_source_w) in variants {
-        let mut flags = VariantFlags::empty();
-        flags.set(VariantFlags::FOG_SOURCE_W, fog_source_w);
+    for (fog_table_mode, flags) in variants {
         let variant = VariantKey {
-            fog_mode,
             fog_table_mode,
             flags,
             ..VariantKey::default()

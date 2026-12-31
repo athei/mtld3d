@@ -14,7 +14,7 @@ use crate::dxso::air::{limits_colors, tests::scene::PixelShader};
 
 const PLAIN: VariantKey = VariantKey::DEFAULT;
 const SEVERAL_SAMPLES: VariantKey = VariantKey {
-    multisampled: 1,
+    flags: VariantFlags::MULTISAMPLED,
     ..PLAIN
 };
 

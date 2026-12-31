@@ -525,17 +525,17 @@ fn ps_record(source: PsSourceView<'_>) -> usize {
     }
 }
 
-/// The 26 bytes of a variant key as four words; equal words mean equal keys.
+/// The 24 bytes of a variant key as three words; equal words mean equal keys.
 ///
 /// Field order and widths follow the `repr(C)` layout, so the backend reads
 /// each word with one load. The destructuring names every field, so a field
 /// added to the key fails to compile here instead of escaping the compare.
-fn variant_words(variant: &VariantKey) -> [u64; 4] {
+fn variant_words(variant: &VariantKey) -> [u64; 3] {
     let VariantKey {
         alpha_func,
-        fog_mode,
         fog_table_mode,
         linked_input_mask,
+        tt_projected_mask,
         depth_sampler_mask,
         depth_fetch_mask,
         fetch4_mask,
@@ -544,18 +544,15 @@ fn variant_words(variant: &VariantKey) -> [u64; 4] {
         volume_sampler_mask,
         cube_sampler_mask,
         point_filter_mask,
-        tt_projected_mask,
         color_out_mask,
         sample_mask,
         flags,
-        multisampled,
-        reserved,
     } = variant;
     [
         u64::from(*alpha_func)
-            | u64::from(*fog_mode) << 8
-            | u64::from(*fog_table_mode) << 16
-            | u64::from(*linked_input_mask) << 24
+            | u64::from(*fog_table_mode) << 8
+            | u64::from(*linked_input_mask) << 16
+            | u64::from(*tt_projected_mask) << 24
             | u64::from(*depth_sampler_mask) << 32
             | u64::from(*depth_fetch_mask) << 48,
         u64::from(*fetch4_mask)
@@ -564,11 +561,9 @@ fn variant_words(variant: &VariantKey) -> [u64; 4] {
             | u64::from(*volume_sampler_mask) << 48,
         u64::from(*cube_sampler_mask)
             | u64::from(*point_filter_mask) << 16
-            | u64::from(*tt_projected_mask) << 32
-            | u64::from(*color_out_mask) << 40
-            | u64::from(*sample_mask) << 48
-            | u64::from(flags.bits()) << 56,
-        u64::from(*multisampled) | u64::from(*reserved) << 8,
+            | u64::from(*color_out_mask) << 32
+            | u64::from(*sample_mask) << 40
+            | u64::from(flags.bits()) << 48,
     ]
 }
 

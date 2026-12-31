@@ -10839,16 +10839,25 @@ fn a_null_target_0_keeps_the_depth_surfaces_sample_count() {
 #[test]
 fn a_draw_keys_the_samples_of_the_bound_target() {
     let (msaa, texture) = (tex(0x77), tex(0x78));
-    for (is_keyed, several) in [(false, 0), (true, 1)] {
+    for (is_keyed, several) in [
+        (false, VariantFlags::empty()),
+        (true, VariantFlags::MULTISAMPLED),
+    ] {
         let mut s = fresh();
         s.key_sample_count(is_keyed);
-        assert_eq!(s.multisampled_key(), 0, "the back buffer has one sample");
+        assert!(
+            s.multisampled_key().is_empty(),
+            "the back buffer has one sample"
+        );
         s.set_color_msaa(msaa, MetalHandle::NULL, 4);
         assert_eq!(s.multisampled_key(), several);
         s.key_sample_count(is_keyed);
         assert_eq!(s.multisampled_key(), several, "the bound target counts too");
         s.set_color_render_target(texture, 64, 64, RT_FORMAT, RenderScale::IDENTITY);
-        assert_eq!(s.multisampled_key(), 0, "a target binds with one sample");
+        assert!(
+            s.multisampled_key().is_empty(),
+            "a target binds with one sample"
+        );
         s.set_color_msaa(msaa, MetalHandle::NULL, 2);
         assert_eq!(s.multisampled_key(), several);
         let mut s = fresh();

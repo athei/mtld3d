@@ -912,8 +912,7 @@ fn stored_shaders() -> Vec<CacheEntry> {
     };
     let tested = VariantKey {
         alpha_func: 5,
-        fog_mode: 3,
-        flags: VariantFlags::SRGB_WRITE,
+        flags: VariantFlags::SRGB_WRITE | VariantFlags::VERTEX_FOG,
         ..plain
     };
     let mut shaders: Vec<CacheEntry> = [vertex(0), vertex(2), pixel(plain), pixel(tested)]
@@ -976,9 +975,9 @@ fn the_stored_file_loads_with_its_keys() {
             0x0f36_80ae_845d_b5c1,
             0x154e_33ff_6b51_9d16,
             0xffa3_0795_9db3_2105,
-            0xf8ce_b05b_0fac_d993,
+            0x8ed3_2227_9e79_7703,
             0xc965_a7d9_8dcc_a3b9,
-            0x4977_e5a5_56fa_9848,
+            0x62b8_296c_0701_0fa4,
         ]
     );
     let recipe_keys: Vec<u64> = records
@@ -990,8 +989,8 @@ fn the_stored_file_loads_with_its_keys() {
         recipe_keys,
         [
             0x7e6d_4936_c541_faf7,
-            0x293c_ff07_b9d1_b9b0,
-            0xca7a_7bc0_8914_3634,
+            0xd6ea_5a88_e7fa_9f80,
+            0x6d6f_9bb2_812e_328b,
         ]
     );
 }
@@ -1027,9 +1026,9 @@ fn the_stored_file_takes_variants_for_several_samples() {
 }
 
 fn several_samples(variant: VariantKey) -> VariantKey {
-    assert_eq!(variant.multisampled, 0);
+    assert!(!variant.flags.contains(VariantFlags::MULTISAMPLED));
     VariantKey {
-        multisampled: 1,
+        flags: variant.flags | VariantFlags::MULTISAMPLED,
         ..variant
     }
 }

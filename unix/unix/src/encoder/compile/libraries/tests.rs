@@ -446,13 +446,9 @@ fn fixed_function_records_are_tagged_and_keyed_by_content() {
 #[test]
 fn every_variant_field_reaches_the_compared_words() {
     let base = VariantKey::default();
-    let changed: [VariantKey; 17] = [
+    let changed: [VariantKey; 15] = [
         VariantKey {
             alpha_func: 1,
-            ..base
-        },
-        VariantKey {
-            fog_mode: 1,
             ..base
         },
         VariantKey {
@@ -511,10 +507,6 @@ fn every_variant_field_reaches_the_compared_words() {
             flags: VariantFlags::all(),
             ..base
         },
-        VariantKey {
-            multisampled: 1,
-            ..base
-        },
     ];
     for (index, left) in changed.iter().enumerate() {
         assert_ne!(
@@ -532,12 +524,12 @@ fn every_variant_field_reaches_the_compared_words() {
     }
     let memo = LibraryMemo {
         ps_record: 8,
-        ps_variant: changed[14],
+        ps_variant: changed[13],
         ..LibraryMemo::default()
     };
-    assert!(memo.holds_ps(8, &changed[14]));
+    assert!(memo.holds_ps(8, &changed[13]));
     assert!(!memo.holds_ps(8, &base));
-    assert!(!memo.holds_ps(16, &changed[14]));
+    assert!(!memo.holds_ps(16, &changed[13]));
 }
 
 #[test]

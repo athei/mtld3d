@@ -1530,7 +1530,7 @@ impl FfState {
 
     /// `VariantKey` derived from current render states (alpha test + fog).
     ///
-    /// Callers pass `has_rhw` so XYZRHW pipelines get `fog_mode = 0` (D3D9
+    /// Callers pass `has_rhw` so XYZRHW pipelines get no `VERTEX_FOG` (D3D9
     /// bypasses vertex fog for pre-transformed geometry) matching the VS key.
     /// SM3 pixel shaders disable `automatic_fog`, canonicalizing all fog
     /// fields before shader and pipeline cache lookup.
@@ -1551,6 +1551,7 @@ impl FfState {
             VariantFlags::FOG_SOURCE_W,
             fog.table_mode != 0 && !self.projection_is_ortho(),
         );
+        flags.set(VariantFlags::VERTEX_FOG, fog.vertex_mode != 0);
         flags.set(
             VariantFlags::FLAT_SHADE,
             render_states[D3DRS_SHADEMODE as usize] == D3DSHADE_FLAT,
@@ -1573,7 +1574,6 @@ impl FfState {
             } else {
                 0
             },
-            fog_mode: fog.vertex_mode,
             fog_table_mode: fog.table_mode,
             // depth_sampler_mask / depth_fetch_mask / volume_sampler_mask /
             // tt_projected_mask are per-bind-state / texture-stage properties
@@ -1596,9 +1596,6 @@ impl FfState {
             // in there.
             sample_mask: 0,
             flags,
-            // Another one of the target, folded in there too.
-            multisampled: 0,
-            reserved: 0,
         }
     }
 
@@ -2078,7 +2075,7 @@ pub fn build_fog_color_bytes(
     variant: VariantKey,
 ) -> ([u8; 32], usize) {
     let mut bytes = [0u8; 32];
-    if variant.fog_mode == 0 && variant.fog_table_mode == 0 {
+    if !variant.flags.contains(VariantFlags::VERTEX_FOG) && variant.fog_table_mode == 0 {
         return (bytes, 0);
     }
     let fog_color = d3dcolor_to_rgba(render_states[D3DRS_FOGCOLOR as usize]);

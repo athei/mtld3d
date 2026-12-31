@@ -174,7 +174,7 @@ pub fn choose_features(variant: &mut VariantKey, has_position: bool, random: &mu
         variant.alpha_func = 2 + small(random, 7);
     }
     match random.below(6) {
-        0 => variant.fog_mode = 1,
+        0 => variant.flags.insert(VariantFlags::VERTEX_FOG),
         1 | 2 => variant.fog_table_mode = 1 + small(random, 3),
         _ => {}
     }

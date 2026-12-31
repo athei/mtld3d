@@ -767,7 +767,6 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
     #[derive(Hash)]
     struct OriginalVariant {
         alpha_func: u8,
-        fog_mode: u8,
         fog_table_mode: u8,
         depth_sampler_mask: u16,
         depth_fetch_mask: u16,
@@ -782,7 +781,6 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
         sample_mask: u8,
         flags: VariantFlags,
         linked_input_mask: u8,
-        multisampled: u8,
     }
     struct HashBytes(Vec<u8>);
     impl Hasher for HashBytes {
@@ -795,7 +793,6 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
     }
     let original = OriginalVariant {
         alpha_func: 1,
-        fog_mode: 2,
         fog_table_mode: 3,
         depth_sampler_mask: 4,
         depth_fetch_mask: 5,
@@ -810,12 +807,10 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
         sample_mask: 13,
         flags: VariantFlags::FLAT_SHADE,
         linked_input_mask: 14,
-        multisampled: 1,
     };
     let current = VariantKey {
         linked_input_mask: original.linked_input_mask,
         alpha_func: original.alpha_func,
-        fog_mode: original.fog_mode,
         fog_table_mode: original.fog_table_mode,
         depth_sampler_mask: original.depth_sampler_mask,
         depth_fetch_mask: original.depth_fetch_mask,
@@ -829,8 +824,6 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
         color_out_mask: original.color_out_mask,
         sample_mask: original.sample_mask,
         flags: original.flags,
-        multisampled: original.multisampled,
-        reserved: 0,
     };
     let mut expected = HashBytes(Vec::new());
     original.hash(&mut expected);

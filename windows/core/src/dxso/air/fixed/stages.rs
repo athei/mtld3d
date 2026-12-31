@@ -59,10 +59,12 @@ impl Unlimited {
 
     /// Those of the first stage. A flat colour is one of a corner.
     pub const fn of(variant: VariantKey) -> Self {
-        if variant.multisampled == 0 || variant.flags.contains(VariantFlags::FLAT_SHADE) {
-            Self::TEXEL
-        } else {
+        if variant.flags.contains(VariantFlags::MULTISAMPLED)
+            && !variant.flags.contains(VariantFlags::FLAT_SHADE)
+        {
             Self::TEXEL_AND_COLORS
+        } else {
+            Self::TEXEL
         }
     }
 

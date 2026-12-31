@@ -89,7 +89,6 @@ fn the_sampler_kinds_keep_their_tags() {
 fn the_variant_keeps_its_tags() {
     let key = VariantKey {
         alpha_func: 1,
-        fog_mode: 2,
         fog_table_mode: 3,
         linked_input_mask: 4,
         depth_sampler_mask: 0x0105,
@@ -104,15 +103,13 @@ fn the_variant_keeps_its_tags() {
         color_out_mask: 14,
         sample_mask: 15,
         flags: VariantFlags::all(),
-        multisampled: 1,
-        reserved: 0,
     };
     let bytes = written(|fields| write_variant(fields, key));
     assert_eq!(
         bytes,
         numbered(&[
             &[1],
-            &[2],
+            &[1],
             &[3],
             &[4],
             &[5, 1],
@@ -126,7 +123,7 @@ fn the_variant_keeps_its_tags() {
             &[13],
             &[14],
             &[15],
-            &[VariantFlags::all().bits()],
+            &[0xFF],
             &[1],
         ])
     );
@@ -224,6 +221,8 @@ fn the_stored_flag_bits_stay() {
             ("LOD_BIAS", 1 << 5),
             ("VPOS_SCALE", 1 << 7),
             ("SAMPLE_MASK", 1 << 6),
+            ("VERTEX_FOG", 1 << 8),
+            ("MULTISAMPLED", 1 << 9),
         ]
     );
     let stage: Vec<_> = FfStageFlags::all()

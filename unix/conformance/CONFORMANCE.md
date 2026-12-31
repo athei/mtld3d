@@ -333,7 +333,7 @@ record. A knob, where one makes sense, is named with its default.
   D3D9's text gives every colour input from `ps_2_0` on the `_centroid`
   modifier, which keeps a value within the range of the triangle where a pixel
   is covered in part and its centre is not. The AIR shaders follow the text, in
-  a variant only a multisampled target draws with (`VariantKey::multisampled`),
+  a variant only a multisampled target draws with (`VariantFlags::MULTISAMPLED`),
   since it takes GPU time. With 4 samples WARP and the reference rasterizer
   agree on `ps_3_0`; in `ps_2_x` only the reference one does it for `v#`. In
   `ps_1_x` both read the colours at the centre and limit nothing, and so do the

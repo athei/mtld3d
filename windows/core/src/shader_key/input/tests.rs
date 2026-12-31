@@ -161,8 +161,7 @@ fn the_field_names_say_which_input_of_two_variants_differs() {
         .specialization_fields()
     };
     let changed = VariantKey {
-        fog_mode: 1,
-        flags: VariantFlags::FLAT_SHADE,
+        flags: VariantFlags::VERTEX_FOG | VariantFlags::FLAT_SHADE,
         ..VARIANT
     };
     let (base, changed) = (fields(VARIANT), fields(changed));
@@ -175,7 +174,7 @@ fn the_field_names_say_which_input_of_two_variants_differs() {
             left.0
         })
         .collect();
-    assert_eq!(differing, ["fog_mode", "FLAT_SHADE"]);
+    assert_eq!(differing, ["FLAT_SHADE", "VERTEX_FOG"]);
 
     let vertex = ShaderInput::Vertex {
         program: TOKENS,

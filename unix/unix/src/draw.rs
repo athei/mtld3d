@@ -17,7 +17,7 @@ use mtld3d_core::{
         AttrSnapshot, FixedPsSource, FixedVsSource, ProgrammablePsSource, ProgrammableVsSource,
         STAGE_COUNT,
     },
-    dxso::{ProgramReads, VariantFlags, VariantKey, VsSamplerKinds, bound_sampler_type},
+    dxso::{ProgramReads, VariantFlags, VsSamplerKinds, bound_sampler_type},
     encoder_draw::draw_record::{
         DrawView, IndexView, StreamRecord, StreamViewFeed as VertexFeed, VertexView,
         stream_layouts_view,
@@ -599,24 +599,15 @@ fn emit_draw_view(
     // replaces the narrowed one, covers sampled stages only. The binds below
     // read the full `variant`.
     let extra_attachments = enc.current_extra_color_attachments();
-    let multisampled = enc.multisampled_key();
-    let mut ps_variant = match ps {
-        PsSourceView::Programmable(_) => {
-            let mut keyed = VariantKey {
-                color_out_mask: extra_attachments.present_mask << 1,
-                multisampled,
-                ..variant
-            };
-            keyed
-                .flags
-                .set(VariantFlags::NO_DEPTH_ATTACHMENT, !has_depth);
-            ps_reads.narrow_ps_variant(keyed)
-        }
-        PsSourceView::FixedFunction(_) => ps_reads.narrow_ps_variant(VariantKey {
-            multisampled,
-            ..variant
-        }),
-    };
+    let mut keyed = variant;
+    keyed.flags |= enc.multisampled_key();
+    if matches!(ps, PsSourceView::Programmable(_)) {
+        keyed.color_out_mask = extra_attachments.present_mask << 1;
+        keyed
+            .flags
+            .set(VariantFlags::NO_DEPTH_ATTACHMENT, !has_depth);
+    }
+    let mut ps_variant = ps_reads.narrow_ps_variant(keyed);
     // Coverage consumes the fragment alpha instead of applying ALPHAFUNC.
     // Resolve from the current target so switching back to one sample restores
     // alpha testing without requiring another render-state write.

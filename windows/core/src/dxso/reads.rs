@@ -41,10 +41,6 @@ pub struct ProgramReads {
     projected_mask: u8,
     /// Variant flags whose only reader the program lacks.
     unread_flags: VariantFlags,
-    /// The [`VariantKey::multisampled`] this shader keys: 1 where its AIR depends on it.
-    multisampled_keep: u8,
-    /// The same with flat colours, which are those of a corner.
-    flat_multisampled_keep: u8,
 }
 
 impl ProgramReads {
@@ -67,14 +63,16 @@ impl ProgramReads {
             program.shader_type != ShaderType::Pixel || !program.writes_depth(),
         );
         unread_flags.set(VariantFlags::FLAT_SHADE, !program.reads_color_input());
+        unread_flags.set(
+            VariantFlags::MULTISAMPLED,
+            !air::reads_covered_inputs(program),
+        );
         Self {
             sampler_mask,
             explicit_lod_mask: explicit_lod_samplers(program) & sampler_mask,
             color_out_keep: written | ((written | 1) << 4),
             projected_mask: program.projected_stage_mask(),
             unread_flags,
-            multisampled_keep: u8::from(air::reads_covered_inputs(program, false)),
-            flat_multisampled_keep: u8::from(air::reads_covered_inputs(program, true)),
         }
     }
 
@@ -89,14 +87,14 @@ impl ProgramReads {
     /// [`air::limits_colors`] of its key.
     #[must_use]
     pub fn fixed_function(sampled_stage_mask: u16, limits_colors: bool) -> Self {
+        let mut unread_flags = VariantFlags::NO_DEPTH_ATTACHMENT;
+        unread_flags.set(VariantFlags::MULTISAMPLED, !limits_colors);
         Self {
             sampler_mask: sampled_stage_mask,
             explicit_lod_mask: 0,
             color_out_keep: 0,
             projected_mask: 0,
-            unread_flags: VariantFlags::NO_DEPTH_ATTACHMENT,
-            multisampled_keep: u8::from(limits_colors),
-            flat_multisampled_keep: 0,
+            unread_flags,
         }
     }
 
@@ -138,11 +136,9 @@ impl ProgramReads {
     ///   flags of the outputs it exports.
     /// - `NO_DEPTH_ATTACHMENT` stays only for a program that writes depth, and
     ///   `FLAT_SHADE` only for one that reads a colour input.
-    /// - `fog_mode` keeps whether vertex fog is on: every pixel shader blends
-    ///   the interpolated vertex factor whatever formula, or specular alpha,
-    ///   the vertex stage took it from.
-    /// - `multisampled` stays only for a shader whose AIR depends on it, which
-    ///   flat colours do not make it do.
+    /// - `MULTISAMPLED` stays only for a shader whose AIR depends on it. Flat
+    ///   colours can take that away, but a shader of flat colours alone still
+    ///   keeps the flag: its two keys share one body.
     /// - `alpha_func` keeps the tests that can discard: `D3DCMP_ALWAYS` and a
     ///   value outside `D3DCMPFUNC` pass every fragment and key as no test.
     ///
@@ -156,14 +152,8 @@ impl ProgramReads {
         let declared = self.sampler_mask;
         let fetch4 = variant.fetch4_mask & declared;
         let cube = variant.cube_sampler_mask & !variant.volume_sampler_mask;
-        let multisampled_keep = if variant.flags.contains(VariantFlags::FLAT_SHADE) {
-            self.flat_multisampled_keep
-        } else {
-            self.multisampled_keep
-        };
         VariantKey {
             alpha_func: keyed_alpha_func(variant.alpha_func),
-            fog_mode: if variant.fog_mode == 0 { 0 } else { 1 },
             depth_sampler_mask: variant.depth_sampler_mask & declared,
             depth_fetch_mask: variant.depth_fetch_mask & declared & !fetch4,
             fetch4_mask: fetch4,
@@ -177,7 +167,6 @@ impl ProgramReads {
                 & !cube.to_le_bytes()[0],
             color_out_mask: variant.color_out_mask & self.color_out_keep,
             flags: variant.flags.difference(self.unread_flags),
-            multisampled: variant.multisampled & multisampled_keep,
             ..variant
         }
     }

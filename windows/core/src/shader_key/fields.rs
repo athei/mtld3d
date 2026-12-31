@@ -23,10 +23,10 @@ mod sampler_kinds {
     pub const LOD_TABLE: u8 = 3;
 }
 
-/// Tags of [`VariantKey`]; its `reserved` byte is padding and has none.
+/// Tags of [`VariantKey`]; `VERTEX_FOG` and `MULTISAMPLED` are those of a flag each.
 mod variant {
     pub const ALPHA_FUNC: u8 = 1;
-    pub const FOG_MODE: u8 = 2;
+    pub const VERTEX_FOG: u8 = 2;
     pub const FOG_TABLE_MODE: u8 = 3;
     pub const LINKED_INPUT_MASK: u8 = 4;
     pub const DEPTH_SAMPLER_MASK: u8 = 5;
@@ -117,7 +117,6 @@ pub fn read_sampler_kinds(fields: &mut FieldReader<'_>) -> Option<VsSamplerKinds
 pub fn write_variant(fields: &mut FieldWriter<'_>, key: VariantKey) {
     let VariantKey {
         alpha_func,
-        fog_mode,
         fog_table_mode,
         linked_input_mask,
         depth_sampler_mask,
@@ -132,11 +131,14 @@ pub fn write_variant(fields: &mut FieldWriter<'_>, key: VariantKey) {
         color_out_mask,
         sample_mask,
         flags,
-        multisampled,
-        reserved: _,
     } = key;
+    let [stored_flags, _] = flags.bits().to_le_bytes();
     fields.scalar(variant::ALPHA_FUNC, alpha_func, 0);
-    fields.scalar(variant::FOG_MODE, fog_mode, 0);
+    fields.scalar(
+        variant::VERTEX_FOG,
+        flags.contains(VariantFlags::VERTEX_FOG),
+        false,
+    );
     fields.scalar(variant::FOG_TABLE_MODE, fog_table_mode, 0);
     fields.scalar(variant::LINKED_INPUT_MASK, linked_input_mask, 0);
     fields.scalar(variant::DEPTH_SAMPLER_MASK, depth_sampler_mask, 0);
@@ -150,15 +152,20 @@ pub fn write_variant(fields: &mut FieldWriter<'_>, key: VariantKey) {
     fields.scalar(variant::TT_PROJECTED_MASK, tt_projected_mask, 0);
     fields.scalar(variant::COLOR_OUT_MASK, color_out_mask, 0);
     fields.scalar(variant::SAMPLE_MASK, sample_mask, 0);
-    fields.scalar(variant::FLAGS, flags.bits(), 0);
-    fields.scalar(variant::MULTISAMPLED, multisampled, 0);
+    fields.scalar(variant::FLAGS, stored_flags, 0);
+    fields.scalar(
+        variant::MULTISAMPLED,
+        flags.contains(VariantFlags::MULTISAMPLED),
+        false,
+    );
 }
 
 /// Read what [`write_variant`] wrote; `None` for an unknown flag or a value no draw produces.
 pub fn read_variant(fields: &mut FieldReader<'_>) -> Option<VariantKey> {
-    Some(VariantKey {
-        alpha_func: fields.scalar(variant::ALPHA_FUNC, 0)?,
-        fog_mode: fields.scalar(variant::FOG_MODE, 0)?,
+    let alpha_func = fields.scalar(variant::ALPHA_FUNC, 0)?;
+    let has_vertex_fog = fields.scalar(variant::VERTEX_FOG, false)?;
+    let mut key = VariantKey {
+        alpha_func,
         fog_table_mode: fields.scalar(variant::FOG_TABLE_MODE, 0)?,
         linked_input_mask: fields.scalar(variant::LINKED_INPUT_MASK, 0)?,
         depth_sampler_mask: fields.scalar(variant::DEPTH_SAMPLER_MASK, 0)?,
@@ -172,12 +179,14 @@ pub fn read_variant(fields: &mut FieldReader<'_>) -> Option<VariantKey> {
         tt_projected_mask: fields.scalar(variant::TT_PROJECTED_MASK, 0)?,
         color_out_mask: fields.scalar(variant::COLOR_OUT_MASK, 0)?,
         sample_mask: fields.scalar(variant::SAMPLE_MASK, 0)?,
-        flags: VariantFlags::from_bits(fields.scalar(variant::FLAGS, 0)?)?,
-        multisampled: fields
-            .scalar(variant::MULTISAMPLED, 0)
-            .filter(|&value| value <= 1)?,
-        reserved: 0,
-    })
+        flags: VariantFlags::from_bits(fields.scalar(variant::FLAGS, 0_u8)?.into())?,
+    };
+    key.flags.set(VariantFlags::VERTEX_FOG, has_vertex_fog);
+    key.flags.set(
+        VariantFlags::MULTISAMPLED,
+        fields.scalar(variant::MULTISAMPLED, false)?,
+    );
+    Some(key)
 }
 
 pub fn write_fixed_vertex(fields: &mut FieldWriter<'_>, key: &FfVsKey) {

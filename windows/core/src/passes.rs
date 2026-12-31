@@ -20,6 +20,7 @@ use crate::{
     convert::d3d_to_metal_stencil_op,
     depth_stencil_state::{DepthStencilSnapshot, STENCIL_MASK_BITS, StencilFaceState},
     dirty_range::DirtyRange,
+    dxso::VariantFlags,
     pipeline_state::{ExtraColorAttachments, PipelineAttachFlags, PipelineRsBits},
     render_scale::{RenderScale, TargetExtent},
 };
@@ -1713,10 +1714,10 @@ pub struct PassState {
     /// Read per draw into the pipeline key, and by the clear-quad and blit
     /// pipelines, which Metal requires to match the pass.
     current_color_sample_count: u8,
-    /// The `VariantKey::multisampled` of a draw into several samples: 1 for shaders in AIR, else 0.
-    multisampled_language: u8,
-    /// The `VariantKey::multisampled` of the draws, set with the count above.
-    multisampled_key: u8,
+    /// What a draw into several samples keys: `MULTISAMPLED` for shaders in AIR, else nothing.
+    multisampled_language: VariantFlags,
+    /// What the draws key of the samples, set with the count above.
+    multisampled_key: VariantFlags,
     /// Sample count of the bound depth attachment; 1 when there is none.
     ///
     /// Metal rejects a pass whose attachments disagree, so `ensure_pass_open`
@@ -2053,8 +2054,8 @@ impl PassState {
             current_color_msaa_texture: MetalHandle::NULL,
             current_color_msaa_srgb_texture: MetalHandle::NULL,
             current_color_sample_count: 1,
-            multisampled_language: 0,
-            multisampled_key: 0,
+            multisampled_language: VariantFlags::empty(),
+            multisampled_key: VariantFlags::empty(),
             current_depth_sample_count: 1,
             current_color_subresource: 0,
             current_color_size: (0, 0),
@@ -2619,7 +2620,8 @@ impl PassState {
 
     /// Let the pixel shaders key whether render target 0 has several samples per pixel.
     pub fn key_sample_count(&mut self, is_keyed: bool) {
-        self.multisampled_language = u8::from(is_keyed);
+        self.multisampled_language
+            .set(VariantFlags::MULTISAMPLED, is_keyed);
         self.set_color_sample_count(self.current_color_sample_count);
     }
 
@@ -2628,13 +2630,13 @@ impl PassState {
         self.multisampled_key = if count > 1 {
             self.multisampled_language
         } else {
-            0
+            VariantFlags::empty()
         };
     }
 
-    /// The `VariantKey::multisampled` of a draw into render target 0.
+    /// The `VariantFlags::MULTISAMPLED` of a draw into render target 0, or nothing.
     #[must_use]
-    pub const fn multisampled_key(&self) -> u8 {
+    pub const fn multisampled_key(&self) -> VariantFlags {
         self.multisampled_key
     }
 

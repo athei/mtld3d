@@ -157,7 +157,8 @@ impl End {
             |is_read: bool, buffer| is_read.then(|| builder.argument(Argument::Buffer(buffer)));
         // The variant has zero for a test every pixel passes.
         let has_test = !matches!(u32::from(variant.alpha_func), 0 | D3DCMP_ALWAYS);
-        let has_fog = variant.fog_mode != 0 || variant.fog_table_mode != 0;
+        let has_fog =
+            variant.flags.contains(VariantFlags::VERTEX_FOG) || variant.fog_table_mode != 0;
         Self {
             float,
             alpha_reference: buffer(has_test, Buffer::AlphaRef),

@@ -61,13 +61,13 @@ use std::{
 };
 
 use mtld3d_core::{
-    dxso::{self, DxsoProgram, FfPsKey, FfVsKey, VariantKey, VsSamplerKinds},
+    dxso::{self, DxsoProgram, FfPsKey, FfVsKey, VariantFlags, VariantKey, VsSamplerKinds},
     shader_cache::{CACHE_FORMAT_VERSION, CacheEntry, read_header, read_records},
     shader_key::{CachedKind, input::ShaderInput},
 };
 use mtld3d_types::{
     D3DCMP_GREATEREQUAL, D3DDECLUSAGE_BLENDINDICES, D3DDECLUSAGE_COLOR, D3DDECLUSAGE_FOG,
-    D3DDECLUSAGE_NORMAL, D3DDECLUSAGE_POSITION, D3DDECLUSAGE_TEXCOORD, D3DFOG_LINEAR,
+    D3DDECLUSAGE_NORMAL, D3DDECLUSAGE_POSITION, D3DDECLUSAGE_TEXCOORD,
 };
 
 // A file directly under `examples/` would be built as an example of its own.
@@ -690,19 +690,19 @@ fn synthetic_sm() -> Vec<Shader> {
         Specialization::Vertex { clip_planes: 0 },
     ));
     let alpha_test = narrow(D3DCMP_GREATEREQUAL);
-    let fog = narrow(D3DFOG_LINEAR);
+    let (plain, fog) = (VariantFlags::empty(), VariantFlags::VERTEX_FOG);
     for tokens in [
         detail_ps_1_1(),
         detail_ps_1_4(),
         single_texture_ps(),
         two_texture_ps(),
     ] {
-        for (alpha_func, fog_mode) in [(0, 0), (0, fog), (alpha_test, fog)] {
+        for (alpha_func, flags) in [(0, plain), (0, fog), (alpha_test, fog)] {
             shaders.push(Shader::synthetic(
                 tokens.clone(),
                 Specialization::Pixel(VariantKey {
                     alpha_func,
-                    fog_mode,
+                    flags,
                     ..VariantKey::default()
                 }),
             ));

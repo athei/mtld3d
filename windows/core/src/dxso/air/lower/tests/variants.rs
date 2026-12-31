@@ -79,7 +79,7 @@ fn fog_blends_the_first_colour() {
     let mut variants = vec![(
         "vertex fog",
         VariantKey {
-            fog_mode: 1,
+            flags: VariantFlags::VERTEX_FOG,
             ..VariantKey::default()
         },
     )];

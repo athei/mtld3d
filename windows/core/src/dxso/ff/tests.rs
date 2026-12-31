@@ -1433,15 +1433,15 @@ fn no_pixel_shader_local_is_declared_unread_under_any_variant_bit() {
                         },
                     );
                 }
-                for fog_mode in 0u8..=4 {
+                for vertex_fog in [false, true] {
                     for fog_table_mode in 0u8..=3 {
                         for source_w in [false, true] {
                             let mut flags = VariantFlags::empty();
+                            flags.set(VariantFlags::VERTEX_FOG, vertex_fog);
                             flags.set(VariantFlags::FOG_SOURCE_W, source_w);
                             sweep.check(
                                 &ps,
                                 VariantKey {
-                                    fog_mode,
                                     fog_table_mode,
                                     flags,
                                     ..VariantKey::default()
@@ -1631,7 +1631,7 @@ fn ps_specular_add_emitted_before_fog_when_enabled() {
     let mut ps = default_ps_key();
     ps.specular_add = true;
     let variant = VariantKey {
-        fog_mode: 3,
+        flags: VariantFlags::VERTEX_FOG,
         ..VariantKey::default()
     };
     let msl = emit_ps_ff(&ps, variant);
@@ -2053,7 +2053,6 @@ fn emits_alpha_test_discard() {
     let variant = VariantKey {
         linked_input_mask: 0,
         alpha_func: narrow(D3DCMP_GREATER),
-        fog_mode: 0,
         fog_table_mode: 0,
         depth_sampler_mask: 0,
         depth_fetch_mask: 0,
@@ -2067,8 +2066,6 @@ fn emits_alpha_test_discard() {
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
-        multisampled: 0,
-        reserved: 0,
     };
     let msl = emit_pair_for_tests(&vs, &ps, variant);
     assert!(
@@ -2089,7 +2086,6 @@ fn emits_fog_blend_on_buffer_13_when_enabled() {
     let variant = VariantKey {
         linked_input_mask: 0,
         alpha_func: 0,
-        fog_mode: 3,
         fog_table_mode: 0,
         depth_sampler_mask: 0,
         depth_fetch_mask: 0,
@@ -2102,9 +2098,7 @@ fn emits_fog_blend_on_buffer_13_when_enabled() {
         point_filter_mask: 0,
         tt_projected_mask: 0,
         color_out_mask: 0,
-        flags: VariantFlags::empty(),
-        multisampled: 0,
-        reserved: 0,
+        flags: VariantFlags::VERTEX_FOG,
     };
     let msl = emit_pair_for_tests(&vs, &ps, variant);
     assert!(
@@ -2207,7 +2201,6 @@ fn omits_alpha_test_when_always() {
     let variant = VariantKey {
         linked_input_mask: 0,
         alpha_func: narrow(D3DCMP_ALWAYS),
-        fog_mode: 0,
         fog_table_mode: 0,
         depth_sampler_mask: 0,
         depth_fetch_mask: 0,
@@ -2221,8 +2214,6 @@ fn omits_alpha_test_when_always() {
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
-        multisampled: 0,
-        reserved: 0,
     };
     let msl = emit_pair_for_tests(&vs, &ps, variant);
     assert!(!msl.contains("discard_fragment()"), "{msl}");

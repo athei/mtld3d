@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mtld3d_core::{
-    dxso::{VariantKey, VsSamplerKinds},
+    dxso::{VariantFlags, VariantKey, VsSamplerKinds},
     pipeline_state::{
         ExtraColorAttachments, PipelineAttachFlags, PipelineRsBits, PipelineSnapshot, StreamLayout,
     },
@@ -288,7 +288,7 @@ fn records_of_one_body_share_its_library() {
 }
 
 /// `mov oC0, v0` in `ps_2_0`, drawn into a target with several samples per pixel or with one.
-fn color_pixel(multisampled: u8) -> CacheEntry {
+fn color_pixel(flags: VariantFlags) -> CacheEntry {
     CacheEntry::new(ShaderInput::Pixel {
         program: Arc::from([
             0xFFFF_0200,
@@ -301,7 +301,7 @@ fn color_pixel(multisampled: u8) -> CacheEntry {
             0x0000_FFFF,
         ]),
         variant: VariantKey {
-            multisampled,
+            flags,
             ..VariantKey::DEFAULT
         },
     })
@@ -313,7 +313,10 @@ fn color_pixel(multisampled: u8) -> CacheEntry {
 /// A record for one sample builds no other variant.
 #[test]
 fn the_samples_of_a_target_split_a_shader_in_air_only() {
-    let (one, several) = (color_pixel(0), color_pixel(1));
+    let (one, several) = (
+        color_pixel(VariantFlags::empty()),
+        color_pixel(VariantFlags::MULTISAMPLED),
+    );
     assert_ne!(one.key(), several.key());
     let both = [one.clone(), several];
     for (language, is_shared) in [(ShaderLanguage::Msl, true), (ShaderLanguage::Air, false)] {
