@@ -38,6 +38,9 @@ pub const POINT_FIELD: usize = 128;
 /// Floats of a vertex.
 const VERTEX_FLOATS: usize = VERTEX_BYTES / 4;
 
+/// What [`feeding_vertex_stage`] adds to an attribute for a colour of the texture stages.
+const COLOR_OFFSET: f32 = 1.25;
+
 /// A generator of the same numbers on every run.
 pub struct Random(u64);
 
@@ -186,6 +189,22 @@ impl Inputs {
             }
             for index in &mut vertex[INDICES] {
                 *index = (index.abs() * 20.0).round();
+            }
+        }
+    }
+
+    /// Give the constants and the colours the range they have in the texture stages.
+    ///
+    /// Both lie between zero and one there: the constants are packed colours,
+    /// and every vertex stage in front limits its colours.
+    pub fn fit_texture_stages(&mut self) {
+        const COLORS: std::ops::Range<usize> = 16..24;
+        for constant in self.constants.as_flattened_mut() {
+            *constant = constant.abs().fract();
+        }
+        for vertex in self.attributes.chunks_mut(VERTEX_FLOATS) {
+            for color in &mut vertex[COLORS] {
+                *color = color.abs().fract() - COLOR_OFFSET;
             }
         }
     }

@@ -18,6 +18,8 @@ use crate::dxso::{
 mod coordinates;
 mod distance;
 mod lighting;
+#[cfg(target_os = "macos")]
+mod multisampling;
 mod pixel;
 mod refusals;
 mod stages;

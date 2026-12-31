@@ -122,10 +122,8 @@ fn premultiplied_blend_reads_unmodified_texture_alpha_for_both_channels() {
 
     ps.stages[0].color_arg1 = narrow(D3DTA_TEXTURE | D3DTA_COMPLEMENT);
     let explicit_missing = emit_ps_ff(&ps, VariantKey::default());
-    assert!(
-        explicit_missing.contains("current = float4((current).rgb,"),
-        "{explicit_missing}"
-    );
+    ps.stages[0].color_op = narrow(D3DTOP_DISABLE);
+    assert_eq!(explicit_missing, emit_ps_ff(&ps, VariantKey::default()));
 }
 
 #[test]
@@ -1129,8 +1127,8 @@ fn names_local(expr: &str, name: &str) -> bool {
 ///
 /// A stage with expressions samples when one of them names its texture local,
 /// unless it writes a temporary nothing reads. A bump-environment stage, which
-/// has no expressions, samples when it has a texture and the next stage
-/// samples. The temporary is read when any expression names it.
+/// has no expressions, samples when it has a texture, is not itself displaced
+/// and the next stage samples. The temporary is read when any expression names it.
 fn text_sampled_stages_and_temp(ps: &FfPsKey) -> (u16, bool) {
     use super::{FfStageResult, StageAlpha, stage_expressions};
     let active = ps.active_stages();
@@ -1148,7 +1146,7 @@ fn text_sampled_stages_and_temp(ps: &FfPsKey) -> (u16, bool) {
     let mut mask = 0u16;
     for (i, (stage, expressions)) in active.iter().zip(&exprs).enumerate().rev() {
         let samples = match expressions {
-            None => stage.has_texture() && mask & (1u16 << (i + 1)) != 0,
+            None => stage.has_texture() && ps.bump_env_acts(i) && mask & (1u16 << (i + 1)) != 0,
             Some(_) if stage.result() == FfStageResult::Temp && !reads_temp => false,
             Some((color, alpha)) => {
                 let texture = format!("t{i}");
@@ -2069,6 +2067,8 @@ fn emits_alpha_test_discard() {
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
+        multisampled: 0,
+        reserved: 0,
     };
     let msl = emit_pair_for_tests(&vs, &ps, variant);
     assert!(
@@ -2103,6 +2103,8 @@ fn emits_fog_blend_on_buffer_13_when_enabled() {
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
+        multisampled: 0,
+        reserved: 0,
     };
     let msl = emit_pair_for_tests(&vs, &ps, variant);
     assert!(
@@ -2219,6 +2221,8 @@ fn omits_alpha_test_when_always() {
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
+        multisampled: 0,
+        reserved: 0,
     };
     let msl = emit_pair_for_tests(&vs, &ps, variant);
     assert!(!msl.contains("discard_fragment()"), "{msl}");
@@ -3361,7 +3365,7 @@ fn modulate_keeps_separate_color_and_alpha_arguments() {
 }
 
 #[test]
-fn dotproduct3_unbound_color_keeps_independent_alpha() {
+fn dotproduct3_of_a_missing_texture_ends_the_cascade() {
     use mtld3d_types::{D3DTA_TFACTOR, D3DTOP_DOTPRODUCT3};
 
     let mut ps = default_ps_key();
@@ -3373,11 +3377,9 @@ fn dotproduct3_unbound_color_keeps_independent_alpha() {
         alpha_arg1: narrow(D3DTA_TFACTOR),
         ..FfStage::default()
     };
-    let fallback = emit_ps_ff(&ps, VariantKey::default());
-    ps.stages[0].color_op = narrow(D3DTOP_SELECTARG1);
-    ps.stages[0].color_arg1 = narrow(D3DTA_CURRENT);
-    assert_eq!(fallback, emit_ps_ff(&ps, VariantKey::default()));
-    assert!(fallback.contains("current = float4((current).rgb, (ps_c[0]).a);"));
+    let ended = emit_ps_ff(&ps, VariantKey::default());
+    ps.stages[0].color_op = narrow(D3DTOP_DISABLE);
+    assert_eq!(ended, emit_ps_ff(&ps, VariantKey::default()));
 }
 
 #[test]
@@ -3403,18 +3405,13 @@ fn premultiplied_alpha_follows_effective_dotproduct3_color() {
         ps.stages[0].alpha_op = narrow(D3DTOP_BLENDTEXTUREALPHAPM);
         assert_eq!(dot, emit_ps_ff(&ps, VariantKey::default()));
 
-        // A missing explicit color argument falls back before DOT3 can
-        // override alpha, leaving the independent PM operation effective.
+        // A colour argument that names a missing texture ends the cascade
+        // ahead of both operations.
         ps.stages[0].flags.remove(FfStageFlags::HAS_TEXTURE);
         ps.stages[0].color_arg1 = narrow(D3DTA_TEXTURE);
-        let fallback = emit_ps_ff(&ps, VariantKey::default());
-        assert!(
-            fallback
-                .contains("current = float4((current).rgb, (saturate(in.color0 + ps_c[0])).a);")
-        );
-        ps.stages[0].color_op = narrow(D3DTOP_SELECTARG1);
-        ps.stages[0].color_arg1 = narrow(D3DTA_CURRENT);
-        assert_eq!(fallback, emit_ps_ff(&ps, VariantKey::default()));
+        let ended = emit_ps_ff(&ps, VariantKey::default());
+        ps.stages[0].color_op = narrow(D3DTOP_DISABLE);
+        assert_eq!(ended, emit_ps_ff(&ps, VariantKey::default()));
     }
 }
 
@@ -3608,12 +3605,13 @@ fn temp_detection_tracks_effective_dotproduct3_alpha_consumption() {
         !temp.contains("(temp).a"),
         "ignored alpha op must not split the DOT3 write"
     );
+    // Another operation runs its own alpha operation, a reader of TEMP.
     key.stages[1] = stage_disable();
     key.stages[0].set_result(FfStageResult::Current);
-    key.stages[0].color_arg1 = narrow(D3DTA_TEXTURE);
-    let unbound = emit_ps_ff(&key, VariantKey::default());
-    assert!(unbound.contains("float4 temp = float4(0.0);"));
-    assert!(unbound.contains("current = float4((current).rgb, (temp).a);"));
+    key.stages[0].color_op = narrow(D3DTOP_SELECTARG1);
+    let split = emit_ps_ff(&key, VariantKey::default());
+    assert!(split.contains("float4 temp = float4(0.0);"));
+    assert!(split.contains("current = float4((in.color0).rgb, (temp).a);"));
 }
 
 #[test]
@@ -3644,7 +3642,7 @@ fn per_stage_constant_extent_follows_effective_operands() {
     assert_eq!(key.constant_rows(), 2);
     key.stages[0].color_op = narrow(D3DTOP_MODULATE);
     key.stages[0].color_arg1 = narrow(D3DTA_TEXTURE);
-    assert_eq!(key.constant_rows(), 0, "unbound color fallback");
+    assert_eq!(key.constant_rows(), 0, "a missing texture ends the cascade");
     key.stages[0].flags.insert(FfStageFlags::HAS_TEXTURE);
     assert_eq!(
         key.constant_rows(),
@@ -3661,8 +3659,8 @@ fn per_stage_constant_extent_follows_effective_operands() {
     key.stages[0].color_arg1 = narrow(D3DTA_TEXTURE);
     assert_eq!(
         key.constant_rows(),
-        2,
-        "DOT3 fallback retains independent alpha"
+        0,
+        "a missing texture ends the cascade ahead of the alpha"
     );
     key.stages[..7].fill(active);
     assert_eq!(
@@ -3750,6 +3748,10 @@ fn disabled_alpha_keeps_the_temporary_alpha_when_the_stage_writes_temp() {
         let mut key = default_ps_key();
         key.stages[0] = diffuse_stage();
         key.stages[1] = modulate_stage_with_alpha_disabled(flags);
+        let is_textured = flags.contains(FfStageFlags::HAS_TEXTURE);
+        if !is_textured {
+            key.stages[1].color_arg1 = narrow(D3DTA_DIFFUSE);
+        }
         key.stages[1].set_result(FfStageResult::Temp);
         key.stages[2] = FfStage {
             color_op: narrow(D3DTOP_SELECTARG1),
@@ -3759,10 +3761,10 @@ fn disabled_alpha_keeps_the_temporary_alpha_when_the_stage_writes_temp() {
             ..FfStage::default()
         };
         let msl = emit_ps_ff(&key, VariantKey::default());
-        let color = if flags.contains(FfStageFlags::HAS_TEXTURE) {
+        let color = if is_textured {
             "(t1 * current)"
         } else {
-            "current"
+            "(in.color0 * current)"
         };
         let expected = format!("    temp = float4(({color}).rgb, (temp).a);");
         assert!(msl.lines().any(|line| line == expected), "{msl}");
@@ -3830,8 +3832,8 @@ fn disabled_alpha_leaves_a_dotproduct3_stage_writing_its_whole_result() {
 }
 
 #[test]
-fn modulate_alpha_add_color_unbound_operands_keep_ordinary_fallback_source() {
-    use mtld3d_types::{D3DTA_CURRENT, D3DTA_TFACTOR, D3DTOP_MODULATEALPHA_ADDCOLOR};
+fn modulate_alpha_add_color_of_a_missing_texture_ends_the_cascade() {
+    use mtld3d_types::{D3DTA_TFACTOR, D3DTOP_MODULATEALPHA_ADDCOLOR};
     for (arg1, arg2) in [
         (D3DTA_TEXTURE, D3DTA_DIFFUSE),
         (D3DTA_DIFFUSE, D3DTA_TEXTURE),
@@ -3845,12 +3847,11 @@ fn modulate_alpha_add_color_unbound_operands_keep_ordinary_fallback_source() {
             alpha_arg1: narrow(D3DTA_TFACTOR),
             ..FfStage::default()
         };
-        let fallback = emit_ps_ff(&key, VariantKey::default());
-        assert!(!fallback.contains("[[texture("));
-        assert!(!fallback.contains("[[sampler("));
-        key.stages[0].color_op = narrow(D3DTOP_SELECTARG1);
-        key.stages[0].color_arg1 = narrow(D3DTA_CURRENT);
-        assert_eq!(fallback, emit_ps_ff(&key, VariantKey::default()));
+        let ended = emit_ps_ff(&key, VariantKey::default());
+        assert!(!ended.contains("[[texture("));
+        assert!(!ended.contains("[[sampler("));
+        key.stages[0].color_op = narrow(D3DTOP_DISABLE);
+        assert_eq!(ended, emit_ps_ff(&key, VariantKey::default()));
     }
 }
 
@@ -3899,22 +3900,19 @@ fn modulate_alpha_add_color_constant_rows_follow_effective_binary_arguments() {
         };
         assert_eq!(key.constant_rows(), 3);
         assert!(key.stages[1].reads_argument(D3DTA_CONSTANT));
-        // Explicit missing textures short-circuit the complete color operation.
+        // An argument that names a missing texture ends the cascade.
         if arg1 == D3DTA_CONSTANT {
             key.stages[1].color_arg2 = narrow(D3DTA_TEXTURE);
         } else {
             key.stages[1].color_arg1 = narrow(D3DTA_TEXTURE);
         }
         assert_eq!(key.constant_rows(), 0);
-        assert!(!key.stages[1].reads_argument(D3DTA_CONSTANT));
     }
 }
 
 #[test]
-fn modulate_color_add_alpha_unbound_operands_keep_ordinary_fallback_source() {
-    use mtld3d_types::{
-        D3DTA_COMPLEMENT, D3DTA_CURRENT, D3DTA_TFACTOR, D3DTOP_MODULATECOLOR_ADDALPHA,
-    };
+fn modulate_color_add_alpha_of_a_missing_texture_ends_the_cascade() {
+    use mtld3d_types::{D3DTA_COMPLEMENT, D3DTA_TFACTOR, D3DTOP_MODULATECOLOR_ADDALPHA};
     for (arg1, arg2) in [
         (D3DTA_TEXTURE, D3DTA_DIFFUSE),
         (D3DTA_DIFFUSE, D3DTA_TEXTURE),
@@ -3934,12 +3932,11 @@ fn modulate_color_add_alpha_unbound_operands_keep_ordinary_fallback_source() {
             alpha_arg1: narrow(D3DTA_TFACTOR),
             ..FfStage::default()
         };
-        let fallback = emit_ps_ff(&key, VariantKey::default());
-        assert!(!fallback.contains("[[texture("));
-        assert!(!fallback.contains("[[sampler("));
-        key.stages[0].color_op = narrow(D3DTOP_SELECTARG1);
-        key.stages[0].color_arg1 = narrow(D3DTA_CURRENT);
-        assert_eq!(fallback, emit_ps_ff(&key, VariantKey::default()));
+        let ended = emit_ps_ff(&key, VariantKey::default());
+        assert!(!ended.contains("[[texture("));
+        assert!(!ended.contains("[[sampler("));
+        key.stages[0].color_op = narrow(D3DTOP_DISABLE);
+        assert_eq!(ended, emit_ps_ff(&key, VariantKey::default()));
     }
 }
 
@@ -3988,14 +3985,13 @@ fn modulate_color_add_alpha_constant_rows_follow_effective_binary_arguments() {
         };
         assert_eq!(key.constant_rows(), 3);
         assert!(key.stages[1].reads_argument(D3DTA_CONSTANT));
-        // Explicit missing textures short-circuit the complete color operation.
+        // An argument that names a missing texture ends the cascade.
         if arg1 == D3DTA_CONSTANT {
             key.stages[1].color_arg2 = narrow(D3DTA_TEXTURE);
         } else {
             key.stages[1].color_arg1 = narrow(D3DTA_TEXTURE);
         }
         assert_eq!(key.constant_rows(), 0);
-        assert!(!key.stages[1].reads_argument(D3DTA_CONSTANT));
     }
 }
 
@@ -4016,19 +4012,15 @@ fn modulate_color_add_alpha_dependency_extent_keeps_alpha_and_factor_policy() {
     assert_eq!(key.constant_rows(), 0);
     key.stages[1].color_arg1 = narrow(D3DTA_CONSTANT);
     assert_eq!(key.constant_rows(), 3);
-    key.stages[1].color_arg2 = narrow(D3DTA_TEXTURE);
-    assert_eq!(key.constant_rows(), 0);
+    key.stages[1].color_arg1 = narrow(D3DTA_DIFFUSE);
     key.stages[1].alpha_arg1 = narrow(D3DTA_CONSTANT);
-    assert_eq!(key.constant_rows(), 3, "independent alpha remains live");
+    assert_eq!(key.constant_rows(), 3, "independent alpha is live");
     key.stages[1].alpha_arg1 = narrow(D3DTA_TFACTOR);
     assert_eq!(key.constant_rows(), 1);
-    key.stages[1].alpha_arg1 = narrow(D3DTA_CURRENT);
     key.stages[1].color_arg1 = narrow(D3DTA_TFACTOR);
-    assert_eq!(
-        key.constant_rows(),
-        1,
-        "texture-factor capture stays conservative"
-    );
+    key.stages[1].color_arg2 = narrow(D3DTA_TEXTURE);
+    assert_eq!(key.constant_rows(), 0, "a missing texture ends the cascade");
+    key.stages[1].alpha_arg1 = narrow(D3DTA_CURRENT);
     let msl = emit_ps_ff(&key, VariantKey::default());
     assert!(
         !msl.contains("ps_c[0]"),
@@ -4057,12 +4049,11 @@ fn modulate_inverse_alpha_add_color_fallback_preserves_source_identity() {
             alpha_arg1: narrow(D3DTA_TFACTOR),
             ..FfStage::default()
         };
-        let fallback = emit_ps_ff(&key, VariantKey::default());
-        assert!(!fallback.contains("[[texture("));
-        assert!(!fallback.contains("[[sampler("));
-        key.stages[0].color_op = narrow(D3DTOP_SELECTARG1);
-        key.stages[0].color_arg1 = narrow(D3DTA_CURRENT);
-        assert_eq!(fallback, emit_ps_ff(&key, VariantKey::default()));
+        let ended = emit_ps_ff(&key, VariantKey::default());
+        assert!(!ended.contains("[[texture("));
+        assert!(!ended.contains("[[sampler("));
+        key.stages[0].color_op = narrow(D3DTOP_DISABLE);
+        assert_eq!(ended, emit_ps_ff(&key, VariantKey::default()));
     }
 }
 
@@ -4100,30 +4091,19 @@ fn modulate_inverse_alpha_add_color_uses_existing_binary_constant_extent() {
         } else {
             key.stages[1].color_arg1 = narrow(D3DTA_TEXTURE);
         }
-        assert_eq!(key.constant_rows(), 0, "unbound color suppresses CONSTANT");
-        key.stages[1].alpha_arg1 = narrow(D3DTA_CONSTANT);
-        assert_eq!(key.constant_rows(), 3, "independent alpha retains CONSTANT");
-        key.stages[1].alpha_arg1 = narrow(D3DTA_TFACTOR);
-        assert_eq!(key.constant_rows(), 1);
-        key.stages[1].alpha_arg1 = narrow(D3DTA_CURRENT);
-        key.stages[1].color_arg1 = narrow(D3DTA_TFACTOR);
-        key.stages[1].color_arg2 = narrow(D3DTA_TEXTURE);
-        assert_eq!(
-            key.constant_rows(),
-            1,
-            "inherited conservative TFACTOR extent"
-        );
-        assert!(
-            emit_ps_ff(&key, VariantKey::default())
-                .contains("current = float4((current).rgb, (current).a);")
-        );
+        for alpha in [D3DTA_CURRENT, D3DTA_CONSTANT, D3DTA_TFACTOR] {
+            key.stages[1].alpha_arg1 = narrow(alpha);
+            assert_eq!(key.constant_rows(), 0, "a missing texture ends the cascade");
+        }
+        key.stages[1].color_arg1 = narrow(D3DTA_CONSTANT);
+        key.stages[1].color_arg2 = narrow(D3DTA_CURRENT);
         key.stages[0].color_op = narrow(D3DTOP_DISABLE);
         assert_eq!(key.constant_rows(), 0, "disabled tail does not contribute");
     }
 }
 
 #[test]
-fn modulate_inv_color_add_alpha_unbound_operands_keep_ordinary_fallback_source() {
+fn modulate_inv_color_add_alpha_of_a_missing_texture_ends_the_cascade() {
     use mtld3d_types::{D3DTA_COMPLEMENT, D3DTA_TFACTOR, D3DTOP_MODULATEINVCOLOR_ADDALPHA};
     for modifier in [
         0,
@@ -4144,12 +4124,11 @@ fn modulate_inv_color_add_alpha_unbound_operands_keep_ordinary_fallback_source()
                 alpha_arg1: narrow(D3DTA_TFACTOR),
                 ..FfStage::default()
             };
-            let fallback = emit_ps_ff(&key, VariantKey::default());
-            assert!(!fallback.contains("[[texture("));
-            assert!(!fallback.contains("[[sampler("));
-            key.stages[0].color_op = narrow(D3DTOP_SELECTARG1);
-            key.stages[0].color_arg1 = narrow(D3DTA_CURRENT);
-            assert_eq!(fallback, emit_ps_ff(&key, VariantKey::default()));
+            let ended = emit_ps_ff(&key, VariantKey::default());
+            assert!(!ended.contains("[[texture("));
+            assert!(!ended.contains("[[sampler("));
+            key.stages[0].color_op = narrow(D3DTOP_DISABLE);
+            assert_eq!(ended, emit_ps_ff(&key, VariantKey::default()));
         }
     }
 }
@@ -4192,8 +4171,7 @@ fn modulate_inv_color_add_alpha_constant_rows_follow_binary_arguments() {
         (D3DTA_CURRENT, D3DTA_DIFFUSE, 0),
         (D3DTA_CONSTANT, D3DTA_TEXTURE, 0),
         (D3DTA_TEXTURE, D3DTA_CONSTANT, 0),
-        // TFACTOR retains the existing conservative uniform extent.
-        (D3DTA_TFACTOR, D3DTA_TEXTURE, 1),
+        (D3DTA_TFACTOR, D3DTA_TEXTURE, 0),
     ] {
         key.stages[1] = FfStage {
             color_op: narrow(D3DTOP_MODULATEINVCOLOR_ADDALPHA),
@@ -4204,15 +4182,9 @@ fn modulate_inv_color_add_alpha_constant_rows_follow_binary_arguments() {
             ..FfStage::default()
         };
         assert_eq!(key.constant_rows(), rows, "args {arg1}/{arg2}");
-        assert_eq!(key.stages[1].reads_argument(D3DTA_CONSTANT), rows == 3);
-        if arg2 == D3DTA_TEXTURE {
-            let fallback = emit_ps_ff(&key, VariantKey::default());
-            assert!(fallback.contains("current = float4((current).rgb, (current).a)"));
-            key.stages[1].alpha_arg1 = narrow(D3DTA_CONSTANT);
-            assert_eq!(key.constant_rows(), 3);
-            key.stages[1].alpha_arg1 = narrow(D3DTA_TFACTOR);
-            assert_eq!(key.constant_rows(), 1);
-        }
+        key.stages[1].alpha_arg1 = narrow(D3DTA_CONSTANT);
+        let ends = [arg1, arg2].contains(&D3DTA_TEXTURE);
+        assert_eq!(key.constant_rows(), if ends { 0 } else { 3 });
     }
     key.stages[0] = stage_disable();
     key.stages[1].color_arg1 = narrow(D3DTA_CONSTANT);
@@ -4516,24 +4488,16 @@ fn every_destination_kind_samples_the_displaced_coordinate() {
 }
 
 #[test]
-fn an_unbound_bump_stage_follows_the_unbound_texture_rules() {
+fn an_unbound_bump_stage_ends_the_cascade_or_reads_a_zero_texel() {
     use mtld3d_types::{D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE};
 
-    // An argument naming the missing texture makes the stage SELECTARG1 of
-    // CURRENT, which is no bump stage: nothing is displaced.
+    // An argument that names the missing texture ends the cascade.
     let mut ps = default_ps_key();
     ps.stages[0] = bump_stage(D3DTOP_BUMPENVMAP, false);
     ps.stages[1] = select_texture_stage();
-    let msl = emit_ps_ff(&ps, VariantKey::default());
-    assert!(!msl.contains("bump_env"), "{msl}");
-    assert!(
-        msl.contains("float4 t1 = s1.sample(samp1, in.texcoord1.xy);"),
-        "{msl}"
-    );
-    assert!(
-        msl.contains("current = float4((current).rgb, (current).a);"),
-        "{msl}"
-    );
+    let ended = emit_ps_ff(&ps, VariantKey::default());
+    ps.stages[0].color_op = narrow(D3DTOP_DISABLE);
+    assert_eq!(ended, emit_ps_ff(&ps, VariantKey::default()));
 
     // With no argument naming it the stage stays a bump stage reading a zero
     // texel: no displacement, and a luminance of `saturate(loffset)`.
@@ -4596,30 +4560,51 @@ fn a_bump_stage_without_a_sampled_next_stage_samples_nothing() {
     }
 }
 
+/// The stage behind two or four bump stages samples at its own coordinate, unscaled.
 #[test]
-fn consecutive_bump_stages_chain() {
-    use mtld3d_types::D3DTOP_BUMPENVMAP;
+fn a_displaced_bump_stage_changes_nothing() {
+    use mtld3d_types::{D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE};
 
-    let mut ps = default_ps_key();
-    ps.stages[0] = bump_stage(D3DTOP_BUMPENVMAP, true);
-    ps.stages[1] = bump_stage(D3DTOP_BUMPENVMAP, true);
-    ps.stages[2] = select_texture_stage();
-    let msl = emit_ps_ff(&ps, VariantKey::default());
-    let order = [
-        "float4 t0 = s0.sample(samp0, in.texcoord0.xy);".to_string(),
-        displaced(1, 0, "in.texcoord1"),
-        "float4 t1 = s1.sample(samp1, bc1.xy);".to_string(),
-        displaced(2, 1, "in.texcoord2"),
-        "float4 t2 = s2.sample(samp2, bc2.xy);".to_string(),
-        "current = float4((t2).rgb, (t2).a);".to_string(),
-    ];
-    let mut at = 0;
-    for line in &order {
-        let found = msl[at..].find(line.as_str());
-        assert!(found.is_some(), "`{line}` missing or out of order:\n{msl}");
-        at += found.unwrap_or(0) + line.len();
+    let select = [select_texture_stage()];
+    let alone = |stages: &[FfStage]| {
+        let mut ps = default_ps_key();
+        ps.stages[..stages.len()].copy_from_slice(stages);
+        (ps.canonical(), emit_ps_ff(&ps, VariantKey::default()))
+    };
+    let bump = bump_stage(D3DTOP_BUMPENVMAP, true);
+    let luminance = bump_stage(D3DTOP_BUMPENVMAPLUMINANCE, true);
+    for bumps in [vec![bump; 2], vec![bump, luminance], vec![luminance; 4]] {
+        let last = bumps.len();
+        let (key, msl) = alone(&[&bumps, &select[..]].concat());
+        assert_eq!(key.canonical(), key);
+        assert_eq!(key.sampled_stage_mask(), 1 << last);
+        assert_eq!(msl, emit_ps_ff(&key, VariantKey::default()));
+        assert!(!msl.contains("bump_env"), "{msl}");
+        let sample = format!("float4 t{last} = s{last}.sample(samp{last}, in.texcoord{last}.xy);");
+        assert!(msl.contains(&sample), "{msl}");
     }
-    assert_eq!(msl.matches("    current = ").count(), 1, "{msl}");
+    // The third of a row displaces, and the two ahead of it are gone.
+    let (key, msl) = alone(&[&[bump; 3], &select[..]].concat());
+    assert_eq!(key.canonical(), key);
+    assert_eq!(key.sampled_stage_mask(), 0b1100);
+    assert_eq!(msl, emit_ps_ff(&key, VariantKey::default()));
+    assert!(msl.contains(&displaced(3, 2, "in.texcoord3")), "{msl}");
+    // Neither a bump stage without a texture nor a stage that writes a
+    // temporary nothing reads takes the place of the first.
+    let empty = FfStage {
+        color_arg1: narrow(D3DTA_DIFFUSE),
+        ..bump_stage(D3DTOP_BUMPENVMAP, false)
+    };
+    let dead = FfStage {
+        flags: FfStageFlags::HAS_TEXTURE | FfStageFlags::RESULT_TEMP,
+        ..select_texture_stage()
+    };
+    for first in [empty, dead] {
+        let (key, msl) = alone(&[&[first, bump], &select[..]].concat());
+        assert_eq!(key.canonical(), key);
+        assert_eq!(msl, emit_ps_ff(&key, VariantKey::default()));
+        assert!(msl.contains(&displaced(2, 1, "in.texcoord2")), "{msl}");
+    }
 }
 
 #[test]
@@ -4873,13 +4858,10 @@ fn arg0_sources_select_like_the_other_arguments() {
             (0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE),
         ]
     };
-    // An ARG0 naming a missing texture makes the stage select CURRENT, as
-    // ARG1 and ARG2 do.
+    // An ARG0 naming a missing texture ends the cascade, as ARG1 and ARG2 do.
     let (_, msl) = ps_from_stage_states(&stage(D3DTA_TEXTURE), 0);
-    assert!(
-        msl.contains("    current = float4((current).rgb, (in.color0).a);"),
-        "{msl}"
-    );
+    let (_, disabled) = ps_from_stage_states(&[(0, D3DTSS_COLOROP, D3DTOP_DISABLE)], 0);
+    assert_eq!(msl, disabled);
     // A constant or texture-factor ARG0 binds the row it reads.
     let (key, msl) = ps_from_stage_states(&stage(D3DTA_CONSTANT), 0);
     assert_eq!(key.constant_rows(), 2, "{msl}");

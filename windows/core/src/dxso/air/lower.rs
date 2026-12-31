@@ -24,7 +24,7 @@ mod vertex;
 
 use constants::{Constants, Overlay};
 pub use flow::Flow;
-pub use pixel::lower as pixel;
+pub use pixel::{lower as pixel, reads_covered_inputs};
 use slopes::{Candidates, Slopes};
 use sm1::ModelOne;
 pub use vertex::lower as vertex;
@@ -164,7 +164,7 @@ struct Usage {
     counted_loops: usize,
     /// The loops whose number of rounds the shader defines.
     defined_loops: usize,
-    /// The inputs whose derivatives an instruction inside a block takes.
+    /// The derivatives the instructions inside a block take.
     candidates: Candidates,
 }
 

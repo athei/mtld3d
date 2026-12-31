@@ -287,6 +287,50 @@ fn records_of_one_body_share_its_library() {
     }
 }
 
+/// `mov oC0, v0` in `ps_2_0`, drawn into a target with several samples per pixel or with one.
+fn color_pixel(multisampled: u8) -> CacheEntry {
+    CacheEntry::new(ShaderInput::Pixel {
+        program: Arc::from([
+            0xFFFF_0200,
+            0x0200_001F,
+            0x8000_0000,
+            0x900F_0000,
+            0x0200_0001,
+            0x800F_0800,
+            0x90E4_0000,
+            0x0000_FFFF,
+        ]),
+        variant: VariantKey {
+            multisampled,
+            ..VariantKey::DEFAULT
+        },
+    })
+    .expect("a pixel program")
+}
+
+/// The variant for several samples is a shader of its own in AIR, and the same one in MSL.
+///
+/// A record for one sample builds no other variant.
+#[test]
+fn the_samples_of_a_target_split_a_shader_in_air_only() {
+    let (one, several) = (color_pixel(0), color_pixel(1));
+    assert_ne!(one.key(), several.key());
+    let both = [one.clone(), several];
+    for (language, is_shared) in [(ShaderLanguage::Msl, true), (ShaderLanguage::Air, false)] {
+        let warmed_both = warmed(language, &both, &[], emit);
+        let [first, second] = both.each_ref().map(|entry| library_of(&warmed_both, entry));
+        assert_eq!(first.library.raw() == second.library.raw(), is_shared);
+        let bodies = if is_shared { 1 } else { 2 };
+        let summary = warmed_both.summary();
+        assert!(
+            summary.contains(&format!("    2 shaders total,     {bodies} bodies)")),
+            "{summary}"
+        );
+        let alone = warmed(language, std::slice::from_ref(&one), &[], emit);
+        assert_eq!(alone.cache.libraries.len(), 1);
+    }
+}
+
 /// Pre-warm [`STORED_FILE`] and [`append_pair`] in `language` and return what a launch gets.
 ///
 /// First the record key of each library with the label of its function, sorted,

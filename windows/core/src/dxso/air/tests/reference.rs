@@ -395,6 +395,7 @@ impl Call<'_> {
                     usage_index,
                     reg,
                     mask,
+                    ..
                 } => (reg.kind == RegKind::Input).then(|| {
                     (
                         reg.index,

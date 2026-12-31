@@ -518,8 +518,10 @@ fn emit_draw_view(
     let ps_reads = match ps {
         PsSourceView::Programmable(ProgrammablePsSource { ps_id, .. }) => enc.program_reads(*ps_id),
         PsSourceView::FixedFunction(FixedPsSource {
-            sampled_stage_mask, ..
-        }) => ProgramReads::fixed_function(*sampled_stage_mask),
+            sampled_stage_mask,
+            limits_colors,
+            ..
+        }) => ProgramReads::fixed_function(*sampled_stage_mask, *limits_colors),
     };
     let (ps_sampled_mask, texldl_mask) = (ps_reads.sampler_mask(), ps_reads.explicit_lod_mask());
     let lod_table_mask = ps_sampled_mask & !variant.fetch4_mask;
@@ -597,10 +599,12 @@ fn emit_draw_view(
     // replaces the narrowed one, covers sampled stages only. The binds below
     // read the full `variant`.
     let extra_attachments = enc.current_extra_color_attachments();
+    let multisampled = enc.multisampled_key();
     let mut ps_variant = match ps {
         PsSourceView::Programmable(_) => {
             let mut keyed = VariantKey {
                 color_out_mask: extra_attachments.present_mask << 1,
+                multisampled,
                 ..variant
             };
             keyed
@@ -608,7 +612,10 @@ fn emit_draw_view(
                 .set(VariantFlags::NO_DEPTH_ATTACHMENT, !has_depth);
             ps_reads.narrow_ps_variant(keyed)
         }
-        PsSourceView::FixedFunction(_) => ps_reads.narrow_ps_variant(variant),
+        PsSourceView::FixedFunction(_) => ps_reads.narrow_ps_variant(VariantKey {
+            multisampled,
+            ..variant
+        }),
     };
     // Coverage consumes the fragment alpha instead of applying ALPHAFUNC.
     // Resolve from the current target so switching back to one sample restores

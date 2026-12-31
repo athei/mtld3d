@@ -89,7 +89,8 @@ fn fixed_ps(specular_add: bool) -> FixedPsSource {
         sampled_stage_mask: 1,
         constant_rows: 0,
         bump_env: false,
-        reserved: [0; 2],
+        limits_colors: false,
+        reserved: [0; 1],
     }
 }
 
@@ -445,7 +446,7 @@ fn fixed_function_records_are_tagged_and_keyed_by_content() {
 #[test]
 fn every_variant_field_reaches_the_compared_words() {
     let base = VariantKey::default();
-    let changed: [VariantKey; 16] = [
+    let changed: [VariantKey; 17] = [
         VariantKey {
             alpha_func: 1,
             ..base
@@ -508,6 +509,10 @@ fn every_variant_field_reaches_the_compared_words() {
         },
         VariantKey {
             flags: VariantFlags::all(),
+            ..base
+        },
+        VariantKey {
+            multisampled: 1,
             ..base
         },
     ];
@@ -781,4 +786,26 @@ fn the_canonical_pixel_copy_binds_what_its_cascade_reads() {
     };
     assert_eq!(source.sampled_stage_mask, canonical.sampled_stage_mask());
     assert_eq!(source.constant_rows, canonical.constant_rows());
+    assert_eq!(source.limits_colors, air::limits_colors(&canonical));
+}
+
+/// The encoder finds out itself which cascades depend on the samples of the target.
+#[test]
+fn the_canonical_pixel_copy_knows_whether_it_limits_the_colours() {
+    let vs = fixed_vs(0);
+    for (argument, expected) in [(0, true), (3, false)] {
+        let mut ps = fixed_ps(false);
+        ps.key.stages[0].color_op = 2;
+        ps.key.stages[0].color_arg1 = argument;
+        ps.key.stages[1].color_op = 1;
+        let mut sources = CanonicalSources::default();
+        let draw = sources.resolve(
+            VsSourceView::FixedFunction(&vs),
+            PsSourceView::FixedFunction(&ps),
+        );
+        let PsSourceView::FixedFunction(source) = draw.ps else {
+            panic!("a fixed-function record resolves to a fixed-function source");
+        };
+        assert_eq!(source.limits_colors, expected, "argument {argument}");
+    }
 }

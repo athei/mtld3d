@@ -13,7 +13,9 @@ use mtld3d_types::{
 
 use super::{
     super::{
-        super::{FfStage, FfStageResult, LOG_TARGET},
+        super::{
+            FfPsKey, FfStage, FfStageResult, LOG_TARGET, VariantFlags, VariantKey, is_bump_env_op,
+        },
         Intrinsic, Value,
         parts::{Lanes, XYZ, lanes, load_row},
     },
@@ -36,23 +38,116 @@ struct Operation {
     arguments: [u8; 3],
 }
 
+/// The arguments that can be below zero or above one, one bit per source.
+///
+/// A texel always can. The constants are packed colours, and every stage
+/// limits its result. The vertex stage limits both colours, but with several
+/// samples per pixel a triangle can miss the centre, where the pixel stage
+/// reads them, and there they leave the range of the corners. A `vs_3_0` does
+/// not limit them. The assumption is that no application pairs it with
+/// texture stages: D3D9 allows that only where the processor runs the vertex
+/// shader.
+// Copy: two bytes, passed by value beside each operation.
+#[derive(Clone, Copy)]
+pub struct Unlimited(u16);
+
+impl Unlimited {
+    const TEXEL: Self = Self(1 << D3DTA_TEXTURE);
+    /// The current register starts as the diffuse colour.
+    const TEXEL_AND_COLORS: Self =
+        Self(1 << D3DTA_TEXTURE | 1 << D3DTA_DIFFUSE | 1 << D3DTA_SPECULAR | 1 << D3DTA_CURRENT);
+
+    /// Those of the first stage. A flat colour is one of a corner.
+    pub const fn of(variant: VariantKey) -> Self {
+        if variant.multisampled == 0 || variant.flags.contains(VariantFlags::FLAT_SHADE) {
+            Self::TEXEL
+        } else {
+            Self::TEXEL_AND_COLORS
+        }
+    }
+
+    /// Whether the current register can be outside, so far only read as the diffuse colour.
+    pub const fn has_current(self) -> bool {
+        self.has(D3DTA_CURRENT)
+    }
+
+    const fn has(self, source: u32) -> bool {
+        self.0 & (1 << (source & D3DTA_SELECTMASK)) != 0
+    }
+
+    /// Those of the stage after `stage`, which keeps the alpha it has no operation for.
+    fn after(self, stage: FfStage) -> Self {
+        let keeps_alpha = u32::from(stage.alpha_op) == D3DTOP_DISABLE
+            && u32::from(stage.color_op) != D3DTOP_DOTPRODUCT3;
+        if keeps_alpha || stage.result() != FfStageResult::Current {
+            self
+        } else {
+            Self(self.0 & !(1 << D3DTA_CURRENT))
+        }
+    }
+}
+
+/// Whether the pixel stage has a limit only for colours read outside their triangle.
+///
+/// Without one it is the same for a target with several samples per pixel.
+/// `key` is canonical.
+#[must_use]
+pub fn limits_colors(key: &FfPsKey) -> bool {
+    let mut unlimited = Unlimited::TEXEL_AND_COLORS;
+    for &stage in &key.stages {
+        let op = u32::from(stage.color_op);
+        if op == D3DTOP_DISABLE {
+            break;
+        }
+        if is_bump_env_op(op) {
+            continue;
+        }
+        let mut operations = Operation::both(stage).into_iter();
+        if operations.any(|operation| {
+            operation.needs_limit(unlimited) && !operation.needs_limit(Unlimited::TEXEL)
+        }) {
+            return true;
+        }
+        unlimited = unlimited.after(stage);
+    }
+    unlimited.has_current()
+}
+
 impl Operation {
+    /// The operations of the colours and of the alpha.
+    const fn both(stage: FfStage) -> [Self; 2] {
+        [
+            Self {
+                op: stage.color_op as u32,
+                arguments: [
+                    stage.color_arg0(),
+                    stage.color_arg1,
+                    stage.color_arg2 & ARGUMENT,
+                ],
+            },
+            Self {
+                op: stage.alpha_op as u32,
+                arguments: [
+                    stage.alpha_arg0(),
+                    stage.alpha_arg1,
+                    stage.alpha_arg2 & ARGUMENT,
+                ],
+            },
+        ]
+    }
+
     /// Whether the result can be below zero or above one.
     ///
-    /// Selections, products and blends stay in that range with their
-    /// operands. Of those only a texel can leave it: the constants are packed
-    /// colours, every stage limits its result, and the vertex stage limits
-    /// both colours. A `vs_3_0` does not, but D3D9 pairs it with `ps_3_0` only.
-    fn needs_limit(self) -> bool {
+    /// Selections, products and blends stay in that range with their operands.
+    fn needs_limit(self, unlimited: Unlimited) -> bool {
         let [third, first, second] = self
             .arguments
-            .map(|argument| u32::from(argument) & D3DTA_SELECTMASK == D3DTA_TEXTURE);
+            .map(|argument| unlimited.has(argument.into()));
         match self.op {
             D3DTOP_SELECTARG1 => first,
-            D3DTOP_MODULATE
-            | D3DTOP_BLENDDIFFUSEALPHA
-            | D3DTOP_BLENDFACTORALPHA
-            | D3DTOP_BLENDCURRENTALPHA => first || second,
+            D3DTOP_MODULATE | D3DTOP_BLENDFACTORALPHA => first || second,
+            D3DTOP_BLENDDIFFUSEALPHA => first || second || unlimited.has(D3DTA_DIFFUSE),
+            D3DTOP_BLENDCURRENTALPHA => first || second || unlimited.has(D3DTA_CURRENT),
             D3DTOP_LERP => first || second || third,
             // The others add, subtract, scale or blend by the texel.
             _ => true,
@@ -78,26 +173,11 @@ impl Pixel<'_> {
     ///
     /// Both channels read the registers from before the stage.
     pub fn combine(&mut self, index: u16, stage: FfStage) {
-        let color = Operation {
-            op: stage.color_op.into(),
-            arguments: [
-                stage.color_arg0(),
-                stage.color_arg1,
-                stage.color_arg2 & ARGUMENT,
-            ],
-        };
+        let [color, alpha] = Operation::both(stage);
         let mut result = self.operation(index, color, XYZ);
         let own = match stage.result() {
             FfStageResult::Current => self.registers.current,
             FfStageResult::Temp => self.registers.temp,
-        };
-        let alpha = Operation {
-            op: stage.alpha_op.into(),
-            arguments: [
-                stage.alpha_arg0(),
-                stage.alpha_arg1,
-                stage.alpha_arg2 & ARGUMENT,
-            ],
         };
         if alpha.op == D3DTOP_DISABLE {
             // A dot product of the colours has written every lane.
@@ -111,6 +191,7 @@ impl Pixel<'_> {
             FfStageResult::Current => self.registers.current = result,
             FfStageResult::Temp => self.registers.temp = result,
         }
+        self.unlimited = self.unlimited.after(stage);
     }
 
     /// The lanes `mask` names of an operation's result.
@@ -124,7 +205,7 @@ impl Pixel<'_> {
             return [self.signed_dot(xyz(first), xyz(second)); 4];
         }
         let weight = self.weight(op);
-        let needs_limit = operation.needs_limit();
+        let needs_limit = operation.needs_limit(self.unlimited);
         let mut result = first;
         for lane in lanes(mask).map(usize::from) {
             let operands = Operands {

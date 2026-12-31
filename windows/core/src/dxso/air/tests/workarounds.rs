@@ -86,10 +86,18 @@ pub fn rows() -> Vec<Row> {
         unused_loop("unused-loop", 4),
         unused_loop("unused-loop-uploaded", 5),
         power_of_zero(),
-        slope_of_a_constant("slope-uploaded", c(6)),
-        slope_of_a_constant("slope-unwritten", v(5)),
-        sample_at_a_constant("sample-uploaded", TEXLD),
-        sample_at_a_constant("sample-uploaded-bias", TEXLD | BIASED),
+        slope_of_a_constant("slope-uploaded", |program| (program, c(6))),
+        slope_of_a_constant("slope-unwritten", |program| (program, v(5))),
+        slope_of_a_constant("slope-copied", copied),
+        slope_of_a_constant("slope-computed", computed),
+        sample_at_a_constant("sample-uploaded", TEXLD, |program| (program, c(6))),
+        sample_at_a_constant("sample-uploaded-bias", TEXLD | BIASED, |program| {
+            (program, c(6))
+        }),
+        sample_at_a_constant("sample-copied", TEXLD, copied),
+        sample_at_a_constant("sample-copied-bias", TEXLD | BIASED, copied),
+        sample_at_a_constant("sample-computed", TEXLD, computed),
+        sample_at_a_constant("sample-other-lanes", TEXLD, beside_an_input),
     ]
 }
 
@@ -635,6 +643,7 @@ fn constant_slope(
     let mut inputs = Inputs::new(1);
     inputs.image = Image::Flat;
     inputs.set(6, [2.5 / 8.0, 2.5 / 4.0, 0.0, 1.0]);
+    inputs.set(8, [0.0; 4]);
     Row {
         name,
         shader: Shader::Pixel(program, variant),
@@ -645,16 +654,44 @@ fn constant_slope(
     }
 }
 
-/// `dsx` of a constant is zero.
-fn slope_of_a_constant(name: &'static str, constant: Reg) -> Row {
-    let take = |program: Program, to| program.op(DSX, to, &[constant.read()]);
-    constant_slope(name, [0.0; 4], take)
+/// Writes what is the same in every pixel and names the register that has it.
+type Constant = fn(Program) -> (Program, Reg);
+
+/// The register with what a shader made of its constants.
+const MADE: Reg = r(4);
+
+/// The uploaded constant in another register.
+fn copied(program: Program) -> (Program, Reg) {
+    (program.op(MOV, MADE.all(), &[c(6).read()]), MADE)
+}
+
+/// The uploaded constant as the sum of two, the second of which is zero.
+fn computed(program: Program) -> (Program, Reg) {
+    let sum = [c(6).read(), c(8).read()];
+    (program.op(ADD, MADE.all(), &sum), MADE)
+}
+
+/// The uploaded constant in the lanes of a 2D coordinate, and an input in the others.
+fn beside_an_input(program: Program) -> (Program, Reg) {
+    let (program, made) = copied(program);
+    let program = program.op(MOV, made.write(0b1100), &[v(0).swizzle([0, 1, 0, 1])]);
+    (program, made)
+}
+
+/// `dsx` of what is the same in every pixel is zero.
+fn slope_of_a_constant(name: &'static str, constant: Constant) -> Row {
+    constant_slope(name, [0.0; 4], |program, to| {
+        let (program, constant) = constant(program);
+        program.op(DSX, to, &[constant.read()])
+    })
 }
 
 /// A sample at a constant is of the finest level, whatever its bias.
-fn sample_at_a_constant(name: &'static str, opcode: u32) -> Row {
-    let take = |program: Program, to| program.op(opcode, to, &[c(6).read(), s(0).read()]);
-    constant_slope(name, [2.0, 2.0, 7.0, 0.0], take)
+fn sample_at_a_constant(name: &'static str, opcode: u32, constant: Constant) -> Row {
+    constant_slope(name, [2.0, 2.0, 7.0, 0.0], |program, to| {
+        let (program, constant) = constant(program);
+        program.op(opcode, to, &[constant.read(), s(0).read()])
+    })
 }
 
 /// What the lowering draws for a case, in the order of [`Case::expected`].

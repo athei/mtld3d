@@ -30,6 +30,8 @@ use super::{DxsoProgram, FfPsKey, FfVsKey, VariantKey, VsSamplerKinds};
 /// room for: a record takes at most four ids, one per lane of a vector.
 const MAX_SIZE: usize = 1 << 18;
 
+pub use fixed::limits_colors;
+pub use lower::reads_covered_inputs;
 pub use signature::{Argument, Buffer, Output, Stage, TextureKind};
 pub use ssa::{BlockId, FloatCompare, FunctionBuilder, IntCompare, Lod, Value};
 pub use template::{Intrinsic, Ty};

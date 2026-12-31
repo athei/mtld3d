@@ -218,6 +218,27 @@ fn each_result_is_limited_and_the_texel_is_not() {
             blend(&|_| DIFFUSE[3], texel, SPECULAR),
         ),
         (
+            "diffuse by texel",
+            vec![same(D3DTOP_MODULATE, [D3DTA_DIFFUSE, D3DTA_TEXTURE, 0])],
+            limited(&|lane| texel[lane] * DIFFUSE[lane]),
+        ),
+        (
+            "blend with the texel",
+            vec![same(
+                D3DTOP_BLENDDIFFUSEALPHA,
+                [D3DTA_SPECULAR, D3DTA_TEXTURE, 0],
+            )],
+            blend(&|_| DIFFUSE[3], SPECULAR, texel),
+        ),
+        (
+            "interpolation from the texel",
+            vec![same(
+                D3DTOP_LERP,
+                [D3DTA_TEXTURE, D3DTA_SPECULAR, D3DTA_DIFFUSE],
+            )],
+            blend(&|lane| DIFFUSE[lane], texel, SPECULAR),
+        ),
+        (
             "interpolation by the texel",
             vec![same(
                 D3DTOP_LERP,
@@ -515,11 +536,27 @@ fn a_blend_by_a_missing_texture_leaves_the_second_argument() {
     }
 }
 
-/// A stage that reads a texture it lacks passes the current register on.
+/// The current register is the result where a colour operation names a missing texture.
+///
+/// The alpha operation of that stage and the stage behind it do not run.
 #[test]
-fn a_missing_texture_selects_the_current_register() {
+fn a_missing_texture_ends_the_cascade() {
     let arguments = [D3DTA_TEXTURE, D3DTA_SPECULAR, D3DTA_CURRENT];
     let modulate = stage(D3DTOP_MODULATE, arguments, D3DTOP_SELECTARG2, arguments);
-    let color = drawn("missing", &cascade([select(D3DTA_TFACTOR), modulate]));
-    assert_close("missing", color, [0.25, 0.5, 0.125, 0.5]);
+    let stages = [select(D3DTA_TFACTOR), modulate, select(D3DTA_SPECULAR)];
+    let color = drawn("missing", &cascade(stages));
+    assert_close("missing", color, FACTOR);
+}
+
+/// A missing texture in the alpha operation alone ends nothing.
+#[test]
+fn a_missing_texture_of_an_alpha_selects_the_current_one() {
+    let named = [D3DTA_TEXTURE, D3DTA_SPECULAR, D3DTA_CURRENT];
+    let specular = [D3DTA_SPECULAR; 3];
+    let alpha = stage(D3DTOP_SELECTARG1, specular, D3DTOP_MODULATE, named);
+    let double = [D3DTA_CURRENT; 3];
+    let add = stage(D3DTOP_SELECTARG1, double, D3DTOP_ADD, double);
+    let color = drawn("alpha", &cascade([select(D3DTA_TFACTOR), alpha, add]));
+    let expected = drawn("specular", &cascade([select(D3DTA_SPECULAR)]));
+    assert_close("alpha", color, [expected[0], expected[1], expected[2], 1.0]);
 }

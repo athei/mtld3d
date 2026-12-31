@@ -26,11 +26,17 @@ pub fn list(program: &DxsoProgram) -> String {
                 usage_index,
                 reg,
                 mask,
+                mods,
             } => {
+                let place = if mods.contains(DstMods::CENTROID) {
+                    "_centroid"
+                } else {
+                    ""
+                };
                 let name = Semantic::new(*usage, *usage_index).usage_name();
                 writeln!(
                     text,
-                    "dcl_{name}{usage_index} {}{}",
+                    "dcl_{name}{usage_index}{place} {}{}",
                     register(*reg),
                     lanes(mask.0)
                 )

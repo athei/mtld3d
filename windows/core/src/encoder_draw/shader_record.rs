@@ -87,11 +87,11 @@ pub(super) fn write_ps(
             unsafe { capture(value, writer) }
         }
         PsSourceView::FixedFunction(value) => {
-            if value.reserved != [0; 2] {
+            if value.reserved != [0] || value.limits_colors {
                 return Err(WireError::InvalidValue);
             }
             header(writer, SourceKind::FixedFunction)?;
-            // SAFETY: key scalar fields, the key's bool and the source's bool, and explicit
+            // SAFETY: key scalar fields, the key's bool and the source's bools, and explicit
             // padding are initialized.
             unsafe { capture(value, writer) }
         }
@@ -203,7 +203,7 @@ packed_fields!(crate::dxso::VariantKey;
     alpha_func:1, fog_mode:1, fog_table_mode:1, linked_input_mask:1, depth_sampler_mask:2,
     depth_fetch_mask:2, fetch4_mask:2, fetch4_alpha_mask:2, raw_depth_red_mask:2,
     volume_sampler_mask:2, cube_sampler_mask:2, point_filter_mask:2, tt_projected_mask:1,
-    color_out_mask:1, sample_mask:1, flags:1);
+    color_out_mask:1, sample_mask:1, flags:1, multisampled:1, reserved:1);
 
 const _: () = {
     use core::mem::{align_of, offset_of, size_of};
@@ -243,5 +243,6 @@ const _: () = {
     assert!(offset_of!(FixedPsSource, sampled_stage_mask) == 58);
     assert!(offset_of!(FixedPsSource, constant_rows) == 60);
     assert!(offset_of!(FixedPsSource, bump_env) == 61);
-    assert!(offset_of!(FixedPsSource, reserved) == 62);
+    assert!(offset_of!(FixedPsSource, limits_colors) == 62);
+    assert!(offset_of!(FixedPsSource, reserved) == 63);
 };

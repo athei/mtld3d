@@ -147,8 +147,10 @@ fn check(
             let constants = [512.0, 0.1, 1.0, 30.0][seed % 4];
             Inputs::new(widen(seed), constants, [600.0, 1.0][seed % 2])
         };
-        if matches!(shader.recipe, Recipe::FixedVertex(_)) {
-            inputs.fit_vertex_format();
+        match shader.recipe {
+            Recipe::FixedVertex(_) => inputs.fit_vertex_format(),
+            Recipe::FixedPixel { .. } => inputs.fit_texture_stages(),
+            _ => {}
         }
         let (kinds, variant) = shader.draw();
         let draw = bind(&if is_vertex {

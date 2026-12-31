@@ -177,6 +177,7 @@ fn semantics(program: &DxsoProgram) -> impl Iterator<Item = (DeclUsage, u16, Reg
                 usage_index,
                 reg,
                 mask,
+                ..
             } => {
                 let is_output = matches!(
                     reg.kind,

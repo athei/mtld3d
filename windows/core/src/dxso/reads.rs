@@ -10,6 +10,7 @@
 use mtld3d_types::{D3DCMP_GREATEREQUAL, D3DCMP_NEVER};
 
 use super::{
+    air,
     emit::{VariantFlags, VariantKey, VsSamplerKinds, declared_ps_samplers, explicit_lod_samplers},
     ir::{DxsoProgram, ShaderType},
 };
@@ -40,6 +41,8 @@ pub struct ProgramReads {
     projected_mask: u8,
     /// Variant flags whose only reader the program lacks.
     unread_flags: VariantFlags,
+    /// The [`VariantKey::multisampled`] this shader keys: 1 where its AIR depends on it.
+    multisampled_keep: u8,
 }
 
 impl ProgramReads {
@@ -68,6 +71,7 @@ impl ProgramReads {
             color_out_keep: written | ((written | 1) << 4),
             projected_mask: program.projected_stage_mask(),
             unread_flags,
+            multisampled_keep: u8::from(air::reads_covered_inputs(program)),
         }
     }
 
@@ -78,15 +82,17 @@ impl ProgramReads {
     /// inputs and their shade mode stay keyed. Its emitter reads no colour
     /// output mask: it always writes `oC0` alone, and its sRGB encode follows
     /// `SRGB_WRITE`, which the draw clears when render target 0 takes the
-    /// write through its attachment view.
+    /// write through its attachment view. `limits_colors` is
+    /// [`air::limits_colors`] of its key.
     #[must_use]
-    pub const fn fixed_function(sampled_stage_mask: u16) -> Self {
+    pub fn fixed_function(sampled_stage_mask: u16, limits_colors: bool) -> Self {
         Self {
             sampler_mask: sampled_stage_mask,
             explicit_lod_mask: 0,
             color_out_keep: 0,
             projected_mask: 0,
             unread_flags: VariantFlags::NO_DEPTH_ATTACHMENT,
+            multisampled_keep: u8::from(limits_colors),
         }
     }
 
@@ -131,6 +137,7 @@ impl ProgramReads {
     /// - `fog_mode` keeps whether vertex fog is on: every pixel shader blends
     ///   the interpolated vertex factor whatever formula, or specular alpha,
     ///   the vertex stage took it from.
+    /// - `multisampled` stays only for a shader whose AIR depends on it.
     /// - `alpha_func` keeps the tests that can discard: `D3DCMP_ALWAYS` and a
     ///   value outside `D3DCMPFUNC` pass every fragment and key as no test.
     ///
@@ -160,6 +167,7 @@ impl ProgramReads {
                 & !cube.to_le_bytes()[0],
             color_out_mask: variant.color_out_mask & self.color_out_keep,
             flags: variant.flags.difference(self.unread_flags),
+            multisampled: variant.multisampled & self.multisampled_keep,
             ..variant
         }
     }

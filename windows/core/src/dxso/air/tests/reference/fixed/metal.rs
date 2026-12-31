@@ -32,7 +32,8 @@ use crate::{
     convert::{FfVsLayout, FfVsLayoutFlags},
     dxso::{
         FfPsKey, FfVsKey, MAX_LINKED_INPUTS, PS_ENTRY, ProgramReads, VS_ENTRY, VariantFlags,
-        VariantKey, air::Emitter,
+        VariantKey,
+        air::{Emitter, limits_colors},
     },
     ff_state::{FfState, build_fog_color_bytes},
     scratch::ScratchArena,
@@ -175,7 +176,8 @@ fn pixel_call(state: &pixel::State) -> (FfPsKey, VariantKey, Inputs) {
             }
         }
     }
-    let variant = ProgramReads::fixed_function(key.sampled_stage_mask()).narrow_ps_variant(variant);
+    let reads = ProgramReads::fixed_function(key.sampled_stage_mask(), limits_colors(&key));
+    let variant = reads.narrow_ps_variant(variant);
     let mut inputs = Inputs::new(1);
     let mut scratch = ScratchArena::default();
     let rows = ff.build_ps_stage_constants(&states, 9, &mut scratch);

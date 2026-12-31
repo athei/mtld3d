@@ -73,11 +73,13 @@ types! {
     Texture3dObject = Shape::Opaque("struct._texture_3d_t");
     Depth2dObject = Shape::Opaque("struct._depth_2d_t");
     SamplerObject = Shape::Opaque("struct._sampler_t");
+    InterpolantObject = Shape::Opaque("struct._interpolant_t");
     Texture2d = Shape::Pointer(Ty::Texture2dObject, 1);
     TextureCube = Shape::Pointer(Ty::TextureCubeObject, 1);
     Texture3d = Shape::Pointer(Ty::Texture3dObject, 1);
     Depth2d = Shape::Pointer(Ty::Depth2dObject, 1);
     Sampler = Shape::Pointer(Ty::SamplerObject, 2);
+    Interpolant = Shape::Pointer(Ty::InterpolantObject, 1);
     PosFixup = Shape::Named("struct.PosFixup", &[Ty::F32, Ty::F32, Ty::F32, Ty::F32, Ty::F32]);
     PosFixupPtr = Shape::Pointer(Ty::PosFixup, 2);
     ViewRows = Shape::Array(4, Ty::V4F32);
@@ -115,6 +117,8 @@ types! {
     GatherDepthFn = Shape::Function(Ty::SampledColor, &[Ty::Depth2d, Ty::Sampler, Ty::I32, Ty::V2F32, Ty::I1, Ty::V2I32, Ty::I32]);
     Size2dFn = Shape::Function(Ty::I32, &[Ty::Texture2d, Ty::I32]);
     SizeDepthFn = Shape::Function(Ty::I32, &[Ty::Depth2d, Ty::I32]);
+    InterpolateFn = Shape::Function(Ty::V4F32, &[Ty::Interpolant]);
+    SampleCountFn = Shape::Function(Ty::I32, &[Ty::I32]);
 }
 
 /// Declares [`Text`] and the string of each of its members.
@@ -147,6 +151,7 @@ texts! {
     VertexOutput = "air.vertex_output";
     FragmentInput = "air.fragment_input";
     Center = "air.center";
+    InterpolationFunction = "air.interpolation_function";
     Perspective = "air.perspective";
     NoPerspective = "air.no_perspective";
     Flat = "air.flat";
@@ -161,6 +166,7 @@ texts! {
     DepthQualifier = "air.depth_qualifier";
     Any = "air.any";
     SampleMask = "air.sample_mask";
+    SampleMaskIn = "air.sample_mask_in";
     Buffer = "air.buffer";
     BufferSize = "air.buffer_size";
     LocationIndex = "air.location_index";
@@ -240,8 +246,8 @@ enum Class {
     Sample,
     /// Samples with everything given.
     Query,
-    /// Reads the size of a texture.
-    Size,
+    /// Reads the size of a texture, or an input at a place of the pixel.
+    Read,
 }
 
 /// Declares [`Intrinsic`] with the name, function type and class of each member.
@@ -249,7 +255,7 @@ macro_rules! intrinsics {
     ($($name:ident = $text:literal, $ty:ident, $class:ident;)+) => {
         /// A function of the AIR library that code can call.
         ///
-        /// The members from `Sample2d` on read a texture.
+        /// The members from `Sample2d` on read a texture or an input.
         // Copy: a one-byte id stored in instruction records.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         #[repr(u8)]
@@ -295,6 +301,7 @@ intrinsics! {
     FloatFromInt = "air.convert.f.f32.s.i32", FromIntFn, Pure;
     IntFromFloat = "air.convert.s.i32.f.f32", ToIntFn, Pure;
     ClampInt = "air.clamp.s.i32", ClampIntFn, Pure;
+    SampleCount = "air.get_num_samples.i32", SampleCountFn, Pure;
     Any3 = "air.any.v3i1", Any3Fn, Pure;
     Any4 = "air.any.v4i1", Any4Fn, Pure;
     Dfdx = "air.dfdx.f32", UnaryFn, Derivative;
@@ -312,10 +319,12 @@ intrinsics! {
     CompareGradientDepth = "air.sample_compare_depth_2d_grad.f32", CompareGradientDepthFn, Query;
     Gather2d = "air.gather_texture_2d.v4f32", Gather2dFn, Query;
     GatherDepth = "air.gather_depth_2d.v4f32", GatherDepthFn, Query;
-    Width2d = "air.get_width_texture_2d", Size2dFn, Size;
-    WidthDepth = "air.get_width_depth_2d", SizeDepthFn, Size;
-    Height2d = "air.get_height_texture_2d", Size2dFn, Size;
-    HeightDepth = "air.get_height_depth_2d", SizeDepthFn, Size;
+    Width2d = "air.get_width_texture_2d", Size2dFn, Read;
+    WidthDepth = "air.get_width_depth_2d", SizeDepthFn, Read;
+    Height2d = "air.get_height_texture_2d", Size2dFn, Read;
+    HeightDepth = "air.get_height_depth_2d", SizeDepthFn, Read;
+    InterpolateCenter = "air.interpolate_center_perspective.v4f32", InterpolateFn, Read;
+    InterpolateCentroid = "air.interpolate_centroid_perspective.v4f32", InterpolateFn, Read;
 }
 
 /// What the encoder needs to declare and call an intrinsic.
@@ -741,7 +750,7 @@ impl Class {
             Self::Discard => (6, 7),
             Self::Sample => (8, 9),
             Self::Query => (10, 11),
-            Self::Size => (12, 13),
+            Self::Read => (12, 13),
         }
     }
 }
@@ -1286,7 +1295,7 @@ const fn build_intrinsics() -> [IntrinsicInfo; Intrinsic::ALL.len()] {
             panic!("an intrinsic has a function type");
         };
         let (declaration, call) = class.attributes();
-        let abbreviation = if matches!(result, Ty::F32) {
+        let abbreviation = if matches!(result, Ty::F32 | Ty::V4F32) {
             ABBREV_FAST_CALL
         } else {
             ABBREV_CALL

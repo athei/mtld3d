@@ -73,6 +73,7 @@ struct StageHeader {
 #[repr(C, align(8))]
 struct VariantRecord {
     key: VariantKey,
+    reserved: [u8; 6],
 }
 #[repr(C, align(8))]
 struct ByteBindingRecord {
@@ -127,9 +128,8 @@ pub struct ApiSnapshotCache {
     pub ps: Option<PsSource>,
     /// The last variant sent, [`VariantKey::DEFAULT`] before the first.
     ///
-    /// Not an `Option`: its readers take the default for a missing key
-    /// anyway, and an `Option` of the 24-byte key would grow the device by
-    /// two bytes, which reorders its hot fields.
+    /// Not an `Option`: its readers take the default for a missing key anyway,
+    /// and a tag would only add to the device.
     pub variant: VariantKey,
     pub depth_stencil: DepthStencilFlags,
 }
@@ -288,7 +288,13 @@ fn write_snapshot_delta(
         changed |= 16;
     }
     if let Some(value) = delta.variant {
-        capture_record(writer, VariantRecord { key: *value })?;
+        capture_record(
+            writer,
+            VariantRecord {
+                key: *value,
+                reserved: [0; 6],
+            },
+        )?;
         changed |= 32;
     }
     if let Some(bytes) = delta.bytes {
@@ -425,8 +431,9 @@ const _: () = {
     assert!(offset_of!(StageHeader, mask) == 0);
     assert!(offset_of!(StageHeader, count) == 2);
     assert!(offset_of!(StageHeader, reserved) == 4);
-    assert!(size_of::<VariantRecord>() == 24);
+    assert!(size_of::<VariantRecord>() == 32);
     assert!(offset_of!(VariantRecord, key) == 0);
+    assert!(offset_of!(VariantRecord, reserved) == 26);
     assert!(size_of::<ByteBindingRecord>() == 16);
     assert!(offset_of!(ByteBindingRecord, address) == 0);
     assert!(offset_of!(ByteBindingRecord, length) == 8);
@@ -704,6 +711,7 @@ fn read_variant(reader: &mut SnapshotReader<'_>) -> Result<VariantKey, WireError
     #[cfg(debug_assertions)]
     if record.key.linked_input_mask != 0
         || record.key.point_filter_mask != 0
+        || record.key.multisampled != 0
         || crate::dxso::VariantFlags::from_bits(record.key.flags.bits()).is_none()
     {
         return Err(WireError::InvalidValue);

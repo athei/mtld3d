@@ -189,6 +189,7 @@ fn semantics(program: &DxsoProgram, kind: RegKind) -> impl Iterator<Item = (Sema
                 usage_index,
                 reg,
                 mask,
+                ..
             } if reg.kind == kind => {
                 let lanes = (0..4).filter(|&lane| mask.covers(lane));
                 let lanes = lanes.fold(0, |all, lane| all | 1 << lane);

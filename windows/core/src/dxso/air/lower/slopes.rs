@@ -40,8 +40,8 @@ pub struct Candidates {
     plain: u16,
     /// Those of the coordinate divided by its last lane.
     projected: u16,
-    /// Whether one takes those of the position of the pixel.
-    has_position: bool,
+    /// Whether an instruction inside a block takes the derivatives of anything.
+    is_needed: bool,
 }
 
 /// Per input, its derivatives along both axes of the target.
@@ -99,11 +99,10 @@ fn derived(inst: &Instruction, major: u8) -> Option<Derived> {
 impl Candidates {
     /// Add what an instruction inside a block needs.
     pub fn add(&mut self, inst: &Instruction, major: u8) {
-        if let Some(input) = derived(inst, major) {
-            let Some(entry) = input.entry else {
-                self.has_position = true;
-                return;
-            };
+        self.is_needed = true;
+        if let Some(input) = derived(inst, major)
+            && let Some(entry) = input.entry
+        {
             let inputs = if input.is_projected {
                 &mut self.projected
             } else {
@@ -111,10 +110,6 @@ impl Candidates {
             };
             *inputs |= 1 << entry;
         }
-    }
-
-    const fn is_empty(&self) -> bool {
-        self.plain | self.projected == 0 && !self.has_position
     }
 }
 
@@ -140,8 +135,11 @@ fn slopes(builder: &mut FunctionBuilder, vectors: &[Value; 4], is_projected: boo
 
 impl Lowering<'_> {
     /// Take the derivatives of the inputs that may need them, ahead of the shader.
+    ///
+    /// Those of a value that is the same in every pixel are zero, which the
+    /// builder knows as well from here on.
     pub fn take_slopes(&mut self, candidates: &Candidates) {
-        if candidates.is_empty() {
+        if !candidates.is_needed {
             return;
         }
         self.builder.track_variation();

@@ -23,7 +23,7 @@ mod sampler_kinds {
     pub const LOD_TABLE: u8 = 3;
 }
 
-/// Tags of [`VariantKey`].
+/// Tags of [`VariantKey`]; its `reserved` byte is padding and has none.
 mod variant {
     pub const ALPHA_FUNC: u8 = 1;
     pub const FOG_MODE: u8 = 2;
@@ -41,6 +41,7 @@ mod variant {
     pub const COLOR_OUT_MASK: u8 = 14;
     pub const SAMPLE_MASK: u8 = 15;
     pub const FLAGS: u8 = 16;
+    pub const MULTISAMPLED: u8 = 17;
 }
 
 /// Tags of [`FfVsKey`]; its `reserved` byte is padding and has none.
@@ -131,6 +132,8 @@ pub fn write_variant(fields: &mut FieldWriter<'_>, key: VariantKey) {
         color_out_mask,
         sample_mask,
         flags,
+        multisampled,
+        reserved: _,
     } = key;
     fields.scalar(variant::ALPHA_FUNC, alpha_func, 0);
     fields.scalar(variant::FOG_MODE, fog_mode, 0);
@@ -148,9 +151,10 @@ pub fn write_variant(fields: &mut FieldWriter<'_>, key: VariantKey) {
     fields.scalar(variant::COLOR_OUT_MASK, color_out_mask, 0);
     fields.scalar(variant::SAMPLE_MASK, sample_mask, 0);
     fields.scalar(variant::FLAGS, flags.bits(), 0);
+    fields.scalar(variant::MULTISAMPLED, multisampled, 0);
 }
 
-/// Read what [`write_variant`] wrote; `None` for a flag this build does not know.
+/// Read what [`write_variant`] wrote; `None` for an unknown flag or a value no draw produces.
 pub fn read_variant(fields: &mut FieldReader<'_>) -> Option<VariantKey> {
     Some(VariantKey {
         alpha_func: fields.scalar(variant::ALPHA_FUNC, 0)?,
@@ -169,6 +173,10 @@ pub fn read_variant(fields: &mut FieldReader<'_>) -> Option<VariantKey> {
         color_out_mask: fields.scalar(variant::COLOR_OUT_MASK, 0)?,
         sample_mask: fields.scalar(variant::SAMPLE_MASK, 0)?,
         flags: VariantFlags::from_bits(fields.scalar(variant::FLAGS, 0)?)?,
+        multisampled: fields
+            .scalar(variant::MULTISAMPLED, 0)
+            .filter(|&value| value <= 1)?,
+        reserved: 0,
     })
 }
 

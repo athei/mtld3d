@@ -34,8 +34,8 @@ pub use draws::{
 };
 #[cfg(target_os = "macos")]
 pub use draws::{
-    Vertex, compare_fixed_pixel, compare_vertex_shader, coordinates_of, draw_pairs, floats,
-    showing_pixel_stage,
+    Pixel, Vertex, compare_fixed_pixel, compare_vertex_shader, coordinates_of, draw_centroids,
+    draw_pairs, draw_primaries, floats, showing_pixel_stage,
 };
 
 /// The number in a lane the devices of a draw do not agree on, or do not show.

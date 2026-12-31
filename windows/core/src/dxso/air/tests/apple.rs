@@ -127,7 +127,7 @@ pub const PIXEL: &[&str] = &[
     r#"!{i32 19, !"air.fragment_input", !"generated(6color1Dv4_f)", !"air.center", !"air.perspective", !"air.arg_type_name", !"float4", !"air.arg_unused"}"#,
     r#"!{i32 20, !"air.fragment_input", !"generated(3fogDv4_f)", !"air.center", !"air.perspective", !"air.arg_type_name", !"float4", !"air.arg_unused"}"#,
     r#"!{i32 21, !"air.fragment_input", !"generated(5fog_zf)", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float", !"air.arg_unused"}"#,
-    r#"!{i32 22, !"air.fragment_input", !"generated(7normal0Dv4_f)", !"air.center", !"air.perspective", !"air.arg_type_name", !"float4"}"#,
+    r#"!{i32 22, !"air.fragment_input", !"generated(7normal0Dv4_f)", !"air.interpolation_function", !"air.perspective", !"air.arg_type_name", !"float4"}"#,
     r#"!{i32 23, !"air.fragment_input", !"generated(13blendweight15Dv4_f)", !"air.flat", !"air.arg_type_name", !"float4"}"#,
     r#"!{i32 24, !"air.point_coord", !"air.arg_type_name", !"float2", !"air.arg_unused"}"#,
     r#"!{i32 25, !"air.buffer", !"air.location_index", i32 15, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_unused"}"#,
@@ -150,6 +150,7 @@ pub const PIXEL: &[&str] = &[
     r#"!{i32 42, !"air.texture", !"air.location_index", i32 15, i32 1, !"air.sample", !"air.arg_type_name", !"texture2d<float, sample>", !"air.arg_unused"}"#,
     r#"!{i32 43, !"air.sampler", !"air.location_index", i32 15, i32 1, !"air.arg_type_name", !"sampler", !"air.arg_unused"}"#,
     r#"!{i32 44, !"air.front_facing", !"air.arg_type_name", !"bool", !"air.arg_unused"}"#,
+    r#"!{i32 45, !"air.sample_mask_in", !"air.arg_type_name", !"uint", !"air.arg_unused"}"#,
 ];
 
 /// Attributes of a function that computes.
@@ -241,6 +242,7 @@ pub const CLASSES: &[Class] = &[
                 "i32 @air.convert.s.i32.f.f32(float)",
             ),
             (Intrinsic::ClampInt, "i32 @air.clamp.s.i32(i32, i32, i32)"),
+            (Intrinsic::SampleCount, "i32 @air.get_num_samples.i32(i32)"),
             (Intrinsic::Any3, "i1 @air.any.v3i1(<3 x i1>)"),
             (Intrinsic::Any4, "i1 @air.any.v4i1(<4 x i1>)"),
         ],
@@ -335,6 +337,21 @@ pub const CLASSES: &[Class] = &[
             (
                 Intrinsic::HeightDepth,
                 "i32 @air.get_height_depth_2d(%struct._depth_2d_t addrspace(1)* nocapture readonly, i32)",
+            ),
+        ],
+    },
+    Class {
+        declared: "argmemonly mustprogress nofree nounwind readonly willreturn",
+        called: "argmemonly nounwind readonly willreturn",
+        flags: "nnan ninf nsz arcp afn",
+        members: &[
+            (
+                Intrinsic::InterpolateCenter,
+                "<4 x float> @air.interpolate_center_perspective.v4f32(%struct._interpolant_t addrspace(1)* nocapture readonly)",
+            ),
+            (
+                Intrinsic::InterpolateCentroid,
+                "<4 x float> @air.interpolate_centroid_perspective.v4f32(%struct._interpolant_t addrspace(1)* nocapture readonly)",
             ),
         ],
     },

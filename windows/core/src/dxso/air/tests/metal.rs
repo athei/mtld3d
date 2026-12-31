@@ -3,18 +3,20 @@
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
+    slice,
 };
 
 use objc2_foundation::{NSAutoreleasePool, NSError, NSString};
 use objc2_metal::{
-    MTLClearColor, MTLCommandBuffer, MTLCommandBufferError, MTLCommandBufferErrorDomain,
+    MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferError, MTLCommandBufferErrorDomain,
     MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction,
-    MTLCompileOptions, MTLDepthClipMode, MTLDepthStencilDescriptor, MTLDevice, MTLLanguageVersion,
-    MTLLibrary, MTLLoadAction, MTLMathMode, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMipFilter,
-    MTLScissorRect, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
-    MTLTextureType, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat, MTLViewport,
+    MTLCompileOptions, MTLComputeCommandEncoder, MTLDepthClipMode, MTLDepthStencilDescriptor,
+    MTLDevice, MTLLanguageVersion, MTLLibrary, MTLLoadAction, MTLMathMode, MTLOrigin,
+    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
+    MTLRenderPipelineDescriptor, MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor,
+    MTLSamplerMipFilter, MTLScissorRect, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
+    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat,
+    MTLViewport,
 };
 
 use super::image::{CLEAR, Image, PIXEL_BYTES, VERTEX_BYTES, attribute_floats, number};
@@ -35,6 +37,9 @@ unsafe extern "C" {
 
 /// Attributes a vertex can have.
 const ATTRIBUTES: usize = 23;
+
+/// Samples of a pixel with multisampling.
+pub const SAMPLES: usize = 4;
 
 /// One stage of a pipeline, in either form.
 pub enum Source<'a> {
@@ -84,7 +89,7 @@ const SAMPLERS: usize = 16;
 
 /// Build a pipeline and fail with Metal's message when it refuses a stage or the pair.
 pub fn build(vertex: &Source<'_>, pixel: &Source<'_>, targets: &Targets) {
-    run(vertex, pixel, targets, None);
+    run(vertex, pixel, (targets, 1), None);
 }
 
 /// Build a pipeline, draw once and return the pixels of each target, row by row.
@@ -96,17 +101,44 @@ pub fn draw(
     targets: &Targets,
     draw: &Draw,
 ) -> Vec<Vec<[f32; 4]>> {
-    run(vertex, pixel, targets, Some(draw))
+    run(vertex, pixel, (targets, 1), Some(draw))
 }
 
-/// What [`build`] and [`draw`] share; there are no pixels without a draw.
+/// As [`draw`] with `count` samples per pixel, which are side by side in the result.
+///
+/// There are no targets in the result of a device without any of that many samples.
+pub fn draw_samples(
+    vertex: &Source<'_>,
+    pixel: &Source<'_>,
+    targets: &Targets,
+    count: usize,
+    draw: &Draw,
+) -> Vec<Vec<[f32; 4]>> {
+    run(vertex, pixel, (targets, count), Some(draw))
+}
+
+/// Copies every sample of a target into a buffer, which Metal can do in a shader only.
+const COPY_SAMPLES: &str = "#include <metal_stdlib>
+    using namespace metal;
+    kernel void copy(texture2d_ms<float> target [[texture(0)]], device float4 *samples [[buffer(0)]],
+                     uint2 at [[thread_position_in_grid]]) {
+        uint count = target.get_num_samples();
+        uint first = (at.y * target.get_width() + at.x) * count;
+        for (uint index = 0; index < count; ++index) {
+            samples[first + index] = target.read(at, index);
+        }
+    }";
+
+/// What [`build`], [`draw`] and [`draw_samples`] share; there are no pixels without a draw.
+///
+/// The targets come with the number of their samples.
 ///
 /// The memory of the GPU is everybody's, so a draw that got none of it is
 /// tried once more. No other error is.
 fn run(
     vertex: &Source<'_>,
     pixel: &Source<'_>,
-    targets: &Targets,
+    targets: (&Targets, usize),
     draw: Option<&Draw>,
 ) -> Vec<Vec<[f32; 4]>> {
     let attempt = || attempt(vertex, pixel, targets, draw);
@@ -137,12 +169,16 @@ fn is_out_of_memory(error: &NSError) -> bool {
 fn attempt(
     vertex: &Source<'_>,
     pixel: &Source<'_>,
-    targets: &Targets,
+    (targets, per_pixel): (&Targets, usize),
     draw: Option<&Draw>,
 ) -> Result<Vec<Vec<[f32; 4]>>, OutOfMemory> {
     // SAFETY: the pool is made and, as the first local, dropped last on this thread.
     let _pool = unsafe { NSAutoreleasePool::new() };
     let device = test_device!().expect("a Metal device");
+    if !device.supportsTextureSampleCount(per_pixel) {
+        println!("no targets with {per_pixel} samples, skipping the draw");
+        return Ok(Vec::new());
+    }
     let options = MTLCompileOptions::new();
     options.setLanguageVersion(MTLLanguageVersion::Version2_4);
     options.setPreserveInvariance(true);
@@ -177,6 +213,7 @@ fn attempt(
     descriptor.setVertexFunction(Some(&function(vertex, VS_ENTRY)));
     descriptor.setFragmentFunction(Some(&function(pixel, PS_ENTRY)));
     describe_pipeline(&descriptor, targets);
+    descriptor.setRasterSampleCount(per_pixel);
     let pipeline = device
         .newRenderPipelineStateWithDescriptor_error(&descriptor)
         .unwrap_or_else(|error| panic!("the pipeline does not build: {error}"));
@@ -192,7 +229,7 @@ fn attempt(
     let targets: Vec<_> = (0..targets.colors)
         .map(|_| {
             let descriptor = MTLTextureDescriptor::new();
-            describe_target(&descriptor, draw.size);
+            describe_target(&descriptor, draw.size, per_pixel);
             texture(&descriptor)
         })
         .collect();
@@ -212,7 +249,7 @@ fn attempt(
     }
     let depth = {
         let descriptor = MTLTextureDescriptor::new();
-        describe_target(&descriptor, draw.size);
+        describe_target(&descriptor, draw.size, per_pixel);
         descriptor.setPixelFormat(MTLPixelFormat::Depth32Float);
         texture(&descriptor)
     };
@@ -326,6 +363,34 @@ fn attempt(
         };
     }
     encoder.endEncoding();
+    let copied: Vec<_> = if per_pixel > 1 {
+        let library = device
+            .newLibraryWithSource_options_error(&NSString::from_str(COPY_SAMPLES), None)
+            .expect("a library");
+        let function = library.newFunctionWithName(&NSString::from_str("copy"));
+        let pipeline = device
+            .newComputePipelineStateWithFunction_error(&function.expect("a function"))
+            .expect("a pipeline");
+        let size = draw.size * draw.size * per_pixel * PIXEL_BYTES;
+        let copied = targets.iter().map(|target| {
+            let copy = device
+                .newBufferWithLength_options(size, MTLResourceOptions::StorageModeShared)
+                .expect("a buffer");
+            let encoder = commands.computeCommandEncoder().expect("an encoder");
+            encoder.setComputePipelineState(&pipeline);
+            // SAFETY: the function reads a multisampled texture at this slot.
+            unsafe { encoder.setTexture_atIndex(Some(target), 0) };
+            // SAFETY: the buffer has room for every sample.
+            unsafe { encoder.setBuffer_offset_atIndex(Some(&copy), 0, 0) };
+            let [grid, group] = [draw.size, 1].map(|side| region([side, side, 1]).size);
+            encoder.dispatchThreads_threadsPerThreadgroup(grid, group);
+            encoder.endEncoding();
+            copy
+        });
+        copied.collect()
+    } else {
+        Vec::new()
+    };
     commands.commit();
     commands.waitUntilCompleted();
     if commands.status() != MTLCommandBufferStatus::Completed {
@@ -337,6 +402,14 @@ fn attempt(
         panic!("GPU error: {text}");
     }
 
+    if per_pixel > 1 {
+        let read = copied.iter().map(|copy| {
+            let count = draw.size * draw.size * per_pixel;
+            // SAFETY: the kernel has written this many samples and nothing changes them any more.
+            unsafe { slice::from_raw_parts(copy.contents().cast().as_ptr(), count) }.to_vec()
+        });
+        return Ok(read.collect());
+    }
     let read = |target: &_| {
         let mut pixels = vec![[0.0; 4]; draw.size * draw.size];
         let start = NonNull::from(pixels.as_mut_slice()).cast();
@@ -415,14 +488,22 @@ fn describe(image: Image, descriptor: &MTLTextureDescriptor) {
     descriptor.setStorageMode(MTLStorageMode::Shared);
 }
 
-fn describe_target(descriptor: &MTLTextureDescriptor, size: usize) {
+fn describe_target(descriptor: &MTLTextureDescriptor, size: usize, per_pixel: usize) {
     descriptor.setPixelFormat(MTLPixelFormat::RGBA32Float);
     // SAFETY: the tests draw to a few pixels.
     unsafe { descriptor.setWidth(size) };
     // SAFETY: as above.
     unsafe { descriptor.setHeight(size) };
-    descriptor.setUsage(MTLTextureUsage::RenderTarget);
-    descriptor.setStorageMode(MTLStorageMode::Shared);
+    if per_pixel > 1 {
+        descriptor.setTextureType(MTLTextureType::Type2DMultisample);
+        // SAFETY: every GPU draws with four samples.
+        unsafe { descriptor.setSampleCount(per_pixel) };
+        descriptor.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        descriptor.setStorageMode(MTLStorageMode::Private);
+    } else {
+        descriptor.setUsage(MTLTextureUsage::RenderTarget);
+        descriptor.setStorageMode(MTLStorageMode::Shared);
+    }
 }
 
 const fn region([width, height, depth]: [usize; 3]) -> MTLRegion {

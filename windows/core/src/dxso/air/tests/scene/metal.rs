@@ -7,6 +7,7 @@ use mtld3d_shared::mtl::{
     PS_FOG_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_BOOL_CONST_SLOT,
     VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
+pub use samples::{Pixel, draw_centroids, draw_primaries};
 
 use super::{
     super::{
@@ -22,6 +23,9 @@ use crate::dxso::{
     air::{AirError, Emitter},
     bound_sampler_type, emit_ps_ff, emit_ps_programmable, emit_vs_ff, emit_vs_programmable_with,
 };
+
+#[path = "metal/samples.rs"]
+mod samples;
 
 /// Whether the devices of Microsoft draw, with their exceptions and their rounding.
 pub const IS_MICROSOFT: bool = false;

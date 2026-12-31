@@ -328,6 +328,7 @@ fn elements(program: &DxsoProgram) -> impl Iterator<Item = Element> + '_ {
             usage_index,
             reg,
             mask,
+            ..
         } => Some(Element {
             semantic: Semantic::new(*usage, *usage_index),
             reg: (reg.kind, reg.index),

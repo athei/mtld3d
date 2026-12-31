@@ -15758,8 +15758,8 @@ fn emit_snapshot_deltas(obj: &Direct3DDevice9) {
                     sampled_stage_mask,
                     constant_rows,
                     bump_env,
-
-                    reserved: [0; 2],
+                    limits_colors: false,
+                    reserved: [0; 1],
                 },
             ))
         } else {

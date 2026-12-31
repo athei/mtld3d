@@ -74,6 +74,7 @@ enum FloatOp {
 #[repr(u8)]
 enum IntOp {
     Add = 0,
+    ShiftLeft = 7,
     ShiftRight = 8,
     And = 10,
     Or = 11,
@@ -1168,6 +1169,14 @@ impl FunctionBuilder {
         self.int_binary(IntOp::Xor, 0, a, b)
     }
 
+    /// `a << b` of two `i32`s.
+    pub fn shift_left(&mut self, a: Value, b: Value) -> Value {
+        if self.bits(b) == Some(0) {
+            return a;
+        }
+        self.int_binary(IntOp::ShiftLeft, 0, a, b)
+    }
+
     /// `a >> b` of two `i32`s, filling with zeros.
     pub fn shift_right(&mut self, a: Value, b: Value) -> Value {
         if self.bits(b) == Some(0) {
@@ -1268,6 +1277,12 @@ impl FunctionBuilder {
         debug_assert!(intrinsic != Intrinsic::Discard, "a discard has no value");
         if let Some(value) = self.fold_call(intrinsic, arguments) {
             return self.f32(value);
+        }
+        if let (Intrinsic::Dfdx | Intrinsic::Dfdy, &[value]) = (intrinsic, arguments)
+            && !self.varies(value)
+        {
+            // Metal can read the number of a neighbour that never computes it.
+            return self.f32(0.0);
         }
         if let (Intrinsic::ClampInt, &[value, low, high]) = (intrinsic, arguments)
             && let [Some(value), Some(low), Some(high)] =
@@ -1973,6 +1988,7 @@ impl FunctionBuilder {
         if let (Some(a_bits), Some(b_bits)) = (self.bits(a), self.bits(b)) {
             let bits = match op {
                 IntOp::Add => a_bits.wrapping_add(b_bits),
+                IntOp::ShiftLeft => a_bits.checked_shl(b_bits).unwrap_or(0),
                 IntOp::ShiftRight => a_bits.checked_shr(b_bits).unwrap_or(0),
                 IntOp::And => a_bits & b_bits,
                 IntOp::Or => a_bits | b_bits,
@@ -2008,7 +2024,6 @@ impl FunctionBuilder {
             // Zero times anything is zero, as in `fmul`.
             Intrinsic::Fma | Intrinsic::MulAdd if a == 0.0 || b == 0.0 => Some(c),
             Intrinsic::Fma | Intrinsic::MulAdd => Some(a.mul_add(b, c)),
-            // Metal can read the number of a neighbour that never loads it.
             Intrinsic::Dfdx | Intrinsic::Dfdy => Some(0.0),
             _ => None,
         }

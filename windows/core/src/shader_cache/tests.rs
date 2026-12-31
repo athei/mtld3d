@@ -996,6 +996,44 @@ fn the_stored_file_loads_with_its_keys() {
     );
 }
 
+/// A stored pixel shader is one for a single sample, and its variant for several has its own key.
+#[test]
+fn the_stored_file_takes_variants_for_several_samples() {
+    let records = read_records(STORED_FILE);
+    let mut added = Vec::new();
+    for entry in &records.shaders {
+        let several = match entry.input().with_program(Arc::clone) {
+            ShaderInput::Pixel { program, variant } => ShaderInput::Pixel {
+                program,
+                variant: several_samples(variant),
+            },
+            ShaderInput::FixedPixel { key, variant } => ShaderInput::FixedPixel {
+                key,
+                variant: several_samples(variant),
+            },
+            ShaderInput::Vertex { .. } | ShaderInput::FixedVertex(_) => continue,
+        };
+        let several = CacheEntry::new(several).expect("a stored shader");
+        assert_ne!(several.key(), entry.key());
+        added.push(several);
+    }
+    assert_eq!(added.len(), 3, "the pixel shaders of the file");
+    let mut file = STORED_FILE.to_vec();
+    for entry in &added {
+        write_record(&mut file, entry);
+    }
+    let read = read_records(&file);
+    assert_eq!(read.shaders, [records.shaders, added].concat());
+}
+
+fn several_samples(variant: VariantKey) -> VariantKey {
+    assert_eq!(variant.multisampled, 0);
+    VariantKey {
+        multisampled: 1,
+        ..variant
+    }
+}
+
 /// The file names no language: what it holds is emitted in either.
 #[test]
 fn both_languages_emit_the_stored_file() {

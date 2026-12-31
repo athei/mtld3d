@@ -328,6 +328,18 @@ record. A knob, where one makes sense, is named with its default.
   -2 gives 1. The AIR shaders do the same. The MSL shaders limit the operations
   that add, subtract or scale and pass a texel outside the range through the
   others.
+- **`_centroid` has no effect in MSL, and neither have colours their own.**
+  D3D9's text gives every colour input from `ps_2_0` on the `_centroid`
+  modifier, which keeps a value within the range of the triangle where a pixel
+  is covered in part and its centre is not. The AIR shaders follow the text, in
+  a variant only a multisampled target draws with (`VariantKey::multisampled`),
+  since it takes GPU time. With 4 samples WARP and the reference rasterizer
+  agree on `ps_3_0`; in `ps_2_x` only the reference one does it for `v#`. In
+  `ps_1_x` both read the colours at the centre and limit nothing, and so do the
+  AIR shaders. The argument colours of the texture stages leave the range on
+  WARP and not on the reference one, and AIR limits the result of the stage. The
+  MSL shaders interpolate everything to the centre. With one sample there is no
+  difference.
 - **`D3DTOP_BUMPENVMAPLUMINANCE` scales the alpha in MSL.** WARP and the
   reference rasterizer multiply only red, green and blue of the next stage's
   texel by the luminance, which is limited to 0 to 1, and so do the AIR
@@ -1081,7 +1093,20 @@ This is a reference choice, not a new native measurement: Wine's D3D9 GL
 dummy texture uses alpha one. The ordinary `BLENDTEXTUREALPHA` follows the
 same rule, so with no texture bound and no argument naming it the stage
 yields its second argument, for colour and alpha alike; wined3d yields the
-first. Existing explicit-unbound-argument handling remains unchanged.
+first.
+
+## A colour operation that names a missing texture
+
+A stage without a texture whose colour operation reads `D3DTA_TEXTURE` as an
+argument ends the cascade as `D3DTOP_DISABLE` does: the result is CURRENT, and
+neither its alpha operation nor a later stage runs. WARP, the reference
+rasterizer and DXVK do so. wined3d turns the operation into
+`SELECTARG1(CURRENT)` (`is_invalid_op`) and goes on. Only an argument the
+operation reads counts. The blends by the texture alpha above do not end the
+cascade, and neither does an alpha operation that names the texture, which
+selects CURRENT. The
+rule is part of the canonical shader key (`FfPsKey::active_stages`), so both
+emitters follow it. No row of test_texture_blending has such a stage.
 
 ## Fixed-function bump-environment mapping
 
@@ -1094,9 +1119,14 @@ scales all four channels of stage N+1's sample by
 `saturate(l * lscale + loffset)`, `l` being the bump texel's third channel.
 The matrix and the luminance terms are stage N's own (`bump_env[2N]` and
 `bump_env[2N + 1]` of the slot-12 uniform the SM1 bump instructions also
-read), where `texbem` reads its destination stage's. Consecutive bump stages
-chain, and a bump stage that is the last active stage, or whose next stage
-samples nothing, samples nothing either. The shader key gains no field:
+read), where `texbem` reads its destination stage's. A bump stage that is
+itself displaced changes nothing, so the stage behind it samples at its own
+coordinate and unscaled, and of a row the first, the third and so on displace,
+as WARP and the reference rasterizer do. A bump stage without a texture does
+not count as one that displaces. WARP counts it; the reference rasterizer has
+no answer, since it ends the cascade there. A bump stage
+that is the last active stage, or whose next stage samples nothing, samples
+nothing either. The shader key gains no field:
 `FfStage::color_op` already carries both values, so `build_ps_key`,
 `sampled_stage_mask` and `constant_rows` are unchanged, and a key whose
 active stages name no bump operation in either the colour or the alpha role
@@ -1123,13 +1153,13 @@ These are reference choices where the references differ or say nothing:
   handling disagrees with :22959. A bump operation in the alpha role under
   another colour operation keeps the register's alpha, as wined3d emits
   nothing for it.
-- An unbound bump stage whose argument names `D3DTA_TEXTURE` takes the
-  existing unbound-texture rule, `SELECTARG1(CURRENT)` with its own alpha
-  (wined3d's `is_invalid_op`), and is then no bump stage. One whose
+- An unbound bump stage whose argument names `D3DTA_TEXTURE` ends the cascade,
+  as the reference rasterizer does. WARP gives zero there, DXVK goes on with a
+  zero texel, and wined3d selects CURRENT with the stage's own alpha. One whose
   arguments name no texture reads a zero texel: no displacement, and a
-  luminance of `saturate(loffset)`. DXVK keeps the destination and evaluates
-  alpha against a zero sample instead, which shows only with a TEMP result or
-  an alpha operation reading the texture.
+  luminance of `saturate(loffset)`. DXVK also evaluates the alpha operation
+  against a zero sample, which shows only with a TEMP result or an alpha
+  operation reading the texture.
 - `D3DUSAGE_QUERY_LEGACYBUMPMAP` answers yes for V8U8, V16U16 and Q8W8V8U8
   2D textures: wined3d's `WINED3D_FORMAT_ATTR_BUMPMAP` set (utils.c) cut to
   the formats mtld3d maps, since L6V5U5 and X8L8V8U8 are not creatable.
@@ -1149,9 +1179,8 @@ ARG2:
 - MULTIPLYADD emits `saturate(arg1 * arg2 + arg0)`.
 - LERP emits `arg0 * arg1 + (1 - arg0) * arg2` per channel, unclamped, as
   wined3d's `mix(arg2, arg1, arg0)` and DXVK's do.
-- An unbound stage whose ARG0 names `D3DTA_TEXTURE` takes the existing
-  unbound-texture rule, `SELECTARG1(CURRENT)`, as wined3d's `is_invalid_op`
-  and DXVK's unbound check both include ARG0 for these two operations.
+- An unbound stage whose ARG0 names `D3DTA_TEXTURE` ends the cascade like one
+  whose ARG1 or ARG2 does, since these two operations read it.
 - `FfStage` packs ARG0 into bits no other field uses (the upper six bits of
   its flags byte and the top two bits of each ARG2) and only for these two
   operations, so every other stage setup keeps its key bytes and its MSL.

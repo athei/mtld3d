@@ -1596,6 +1596,9 @@ impl FfState {
             // in there.
             sample_mask: 0,
             flags,
+            // Another one of the target, folded in there too.
+            multisampled: 0,
+            reserved: 0,
         }
     }
 
