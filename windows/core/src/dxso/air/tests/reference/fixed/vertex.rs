@@ -405,14 +405,12 @@ pub fn inverse_normal(world: &Matrix, view: &Matrix, normal: Vector) -> Vector {
         let cofactors = std::array::from_fn(|line| cofactor(&whole, line, column));
         dot(normal, cofactors) / determinant
     });
-    if determinant.is_zero() == Truth::Yes {
-        return normal;
-    }
-    // Next to zero every implementation draws the line at another number.
-    if determinant.abs().less(Number::exact(1e-10)) == Truth::No {
-        inverse
-    } else {
-        [Number::UNKNOWN; 3]
+    // Both of Microsoft's devices invert however small the determinant is. Where
+    // rounding decides whether it is zero, so does the precision of the device.
+    match determinant.is_zero() {
+        Truth::Yes => normal,
+        Truth::No => inverse,
+        Truth::Open => [Number::UNKNOWN; 3],
     }
 }
 

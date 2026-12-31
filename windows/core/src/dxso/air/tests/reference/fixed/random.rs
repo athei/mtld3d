@@ -506,6 +506,75 @@ fn random_fixed_pixel_states() {
     check(&Half::Pixel, QUICK);
 }
 
+/// A normal goes through the inverse of a matrix however small its determinant is.
+///
+/// It stays as it is where the determinant is zero. Random matrices are
+/// neither small nor nearly flat.
+#[test]
+fn a_small_matrix_turns_its_normal() {
+    let layout = Layout {
+        is_screen: false,
+        elements: Elements::NORMAL,
+        weights: 0,
+        sets: Vec::new(),
+    };
+    let turn = [[0.36, 0.48, -0.8], [-0.8, 0.6, 0.0], [0.48, 0.64, 0.6]];
+    for scales in [
+        [1e-2; 3],
+        [9e-5; 3],
+        [1e-6; 3],
+        [1e-8; 3],
+        [1e-11; 3],
+        [1.0, 1.0, 1e-3],
+        [1.0, 1.0, 1e-6],
+        [1.0, 1e-6, 1e-6],
+        [1.0, 1.0, 0.0],
+    ] {
+        let random = &mut Random::new(0);
+        let mut state = vertex_state(random, &layout);
+        let mut world = IDENTITY;
+        for ((to, from), scale) in world.iter_mut().zip(turn).zip(scales) {
+            to[..3].copy_from_slice(&from.map(|lane: f32| lane * scale));
+        }
+        state.world = vec![world];
+        state.view = IDENTITY;
+        state.view[3][2] = 6.0;
+        state.blend = None;
+        state.flags = Flags::NORMALIZES;
+        let mut lighting = lighting(random);
+        lighting.sources = None;
+        lighting.ambient = 0;
+        lighting.flags = LightingFlags::empty();
+        lighting.material.diffuse = [1.0; 4];
+        lighting.material.emissive = [0.0; 4];
+        // A light along each axis, for a lane of the colour each.
+        lighting.lights = (0..3)
+            .map(|axis| {
+                let along =
+                    |value: f32| std::array::from_fn(|at| if at == axis { value } else { 0.0 });
+                let [x, y, z] = along(1.0);
+                Light {
+                    kind: D3DLIGHT_DIRECTIONAL,
+                    direction: along(-1.0),
+                    diffuse: [x, y, z, 0.0],
+                    ambient: [0.0; 4],
+                    ..light(random)
+                }
+            })
+            .collect();
+        state.lighting = Some(lighting);
+        let vertices: Vec<_> = [[0.6, 0.5, 0.4], [-0.1, 0.2, 0.9], [0.7, -0.3, 0.2]]
+            .map(|normal| Vertex {
+                normal,
+                position: [0.1, 0.2, 0.3, 1.0],
+                ..vertex(random, &state, &layout)
+            })
+            .into();
+        let judgement = judge_vertices(&mut Emitter::new(), &state, &layout, &vertices);
+        judgement.assert(&format!("a world scaled by {scales:?}"));
+    }
+}
+
 /// The second of two bump stages moves nothing, unless the first has no texture.
 ///
 /// Random states rarely have two in a row of which the first has none.
