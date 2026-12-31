@@ -3,14 +3,14 @@
 //! D3D9 permits them there and does not say what they are. The project takes
 //! those of the whole quad, as WARP does for a sample. The tests compute them
 //! from the coordinate of all four pixels, and draw the same instruction where
-//! every pixel runs it. The MSL twin takes them where Metal leaves them
-//! undefined, so it is no reference here.
+//! every pixel runs it, a sample with these derivatives by name. The MSL twin
+//! takes them where Metal leaves them undefined, so it is no reference here.
 
 use super::{
     program::{
         ADD, BIASED, BREAKC, CALL, DSX, DSY, Dst, ELSE, ENDIF, ENDREP, GREATER, IF, IFC, LABEL,
-        LESS, MOV, MUL, P0, PROJECTED, RCP, REP, RET, SETP, TEXKILL, TEXLD, VPOS, a, boolean, int,
-        label, r, s,
+        LESS, MOV, MUL, P0, PROJECTED, RCP, REP, RET, SETP, TEXKILL, TEXLD, TEXLDD, VPOS, a,
+        boolean, int, label, r, s,
     },
     *,
 };
@@ -204,15 +204,31 @@ fn shader(start: Program, around: Around, opcode: u32, operand: Src) -> Program 
 /// A shader under test does not show the coordinate: Metal's compiler gives an
 /// input that is read outside the block to every pixel, and then a derivative
 /// inside comes out right by chance.
+///
+/// A sample names the derivatives of the coordinate. A GPU can estimate the
+/// level of one that does not in another way: an Apple M1 changed to the next
+/// level some 0.1 to 0.2 of a level before the middle, and with the
+/// derivatives it did not.
 fn everywhere(start: Program, opcode: u32, operand: Src) -> Program {
-    let program = shader(start, |program, body| body(program), opcode, operand);
-    if opcode & PROJECTED == 0 {
+    if opcode & 0xFFFF != TEXLD {
+        let program = shader(start, |program, body| body(program), opcode, operand);
         return program.op(MOV, oc(1).all(), &[operand]);
     }
+    let mut program = start.op(MOV, r(4).all(), &[operand]);
+    if opcode & PROJECTED != 0 {
+        program = program.op(RCP, r(5).all(), &[r(4).lane(3)]).op(
+            MUL,
+            r(4).all(),
+            &[r(4).read(), r(5).read()],
+        );
+    }
+    let sources = [r(4), s(0), r(5), r(6)].map(program::Reg::read);
     program
-        .op(MOV, r(4).all(), &[operand])
-        .op(RCP, r(5).all(), &[r(4).lane(3)])
-        .op(MUL, oc(1).all(), &[r(4).read(), r(5).read()])
+        .op(DSX, r(5).all(), &[r(4).read()])
+        .op(DSY, r(6).all(), &[r(4).read()])
+        .op(TEXLDD, r(0).all(), &sources)
+        .op(MOV, oc(0).all(), &[r(0).read()])
+        .op(MOV, oc(1).all(), &[r(4).read()])
 }
 
 /// The differences of the coordinate in the quad at a corner.
@@ -444,7 +460,7 @@ fn the_inputs_of_model_2_have_theirs() {
 /// A subroutine counts by the condition around its call.
 #[test]
 fn a_call_in_a_block_takes_the_condition_with_it() {
-    let program = |condition: &[Src], shown: Src| {
+    let program = |condition: &[Src]| {
         let main = start()
             .op(MOV, r(0).all(), &[c(0).read()])
             .op(MOV, r(3).all(), &[c(0).read()])
@@ -452,7 +468,6 @@ fn a_call_in_a_block_takes_the_condition_with_it() {
             .bare(CALL, &[label(0).read()])
             .bare(ENDIF, &[])
             .op(MOV, oc(0).all(), &[r(0).read()])
-            .op(MOV, oc(1).all(), &[shown])
             .op(MOV, oc(2).all(), &[r(3).read()])
             .bare(RET, &[]);
         main.bare(LABEL, &[label(0).read()])
@@ -462,10 +477,10 @@ fn a_call_in_a_block_takes_the_condition_with_it() {
             .op(MOV, r(3).all(), &[c(1).read()])
             .bare(RET, &[])
     };
-    let whole = program(&[c(0).lane(0), c(1).lane(0)], v(1).read());
-    let program = program(&VARYING, c(1).read());
-    check("a call", [&program, &whole], SAMPLE, true);
-    assert_eq!(gradients(&whole, targets()), 0, "a call for all pixels");
+    let whole = everywhere(start(), TEXLD, v(1).read());
+    check("a call", [&program(&VARYING), &whole], SAMPLE, true);
+    let of_all = program(&[c(0).lane(0), c(1).lane(0)]);
+    assert_eq!(gradients(&of_all, targets()), 0, "a call for all pixels");
 }
 
 /// A subroutine can leave the loop that calls it, for some pixels only.
