@@ -23,6 +23,8 @@ mod forms;
 mod killed;
 #[cfg(target_os = "macos")]
 mod linkage;
+#[cfg(windows)]
+mod neighbours;
 mod nesting;
 mod opcodes;
 mod products;

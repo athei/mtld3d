@@ -21,7 +21,6 @@ on:
     paths: &paths
       - .github/workflows/air-windows.yml
       - .github/workflows/ci.yml
-      - Makefile
       - unix/shared/**
       - windows/.cargo/**
       - windows/.config/**
@@ -83,7 +82,7 @@ jobs:
       - name: Enough was judged
         if: ${{ steps.draw.outcome == 'success' }}
         env:
-          LEAST: 1570
+          LEAST: 1700
         run: |
           judged=$(grep -c 'COMPARED: ' windows/target/nextest/direct3d/results.xml || true)
           echo "$judged draws judged"

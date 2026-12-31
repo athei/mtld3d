@@ -395,6 +395,15 @@ impl Device {
             )?;
         }
         self.set_constants(draw.inputs)?;
+        self.with_states(draw, || self.shown(draw))
+    }
+
+    /// Do something with the states of a draw, and set those from before again.
+    fn with_states<Out>(
+        &self,
+        draw: &Draw<'_>,
+        act: impl FnOnce() -> Result<Out, String>,
+    ) -> Result<Out, String> {
         let mut before = null_mut();
         let to = &raw mut before;
         let code = call!(self.functions, create_state_block, D3DSBT_ALL, to);
@@ -402,6 +411,13 @@ impl Device {
         for call in draw.calls.iter().copied().flatten() {
             self.set(call)?;
         }
+        let result = act();
+        require("Apply", call!(before, apply))?;
+        result
+    }
+
+    /// Draw with the states that are set, and read the targets.
+    fn shown(&self, draw: &Draw<'_>) -> Result<Answer, String> {
         if draw.has_depth {
             self.attach_depth()?;
         }
@@ -419,7 +435,6 @@ impl Device {
             call!(self.functions, set_texture, slot, null_mut());
         }
         drop(textures);
-        require("Apply", call!(before, apply))?;
         pixels
     }
 
@@ -841,7 +856,7 @@ impl Device {
         }
         let code = call!(device, clear, 0, null(), D3DCLEAR_TARGET, 0, 1.0, 0);
         require("Clear", code)?;
-        self.run(draw)?;
+        self.with_states(draw, || self.run(draw))?;
         let (from, to) = (target.raw(), average.raw());
         let code = call!(device, stretch_rect, from, null(), to, null(), D3DTEXF_NONE);
         require("StretchRect", code)?;

@@ -15,8 +15,10 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 #
 # - Infinite numbers. The project draws 1e19 and has options of its emitter for
 #   infinity and for zero times infinity; the devices follow neither.
-# - The depth, the alpha test, the fog, the shade mode or the sample mask, which
-#   a D3D9 device has outside the shader.
+# - The depth, the fog, the shade mode or the sample mask, which a D3D9 device has
+#   outside the shader and the tests do not set there. They do set the alpha
+#   test, but its reference has eight bits, and the test of its functions
+#   compares with a half and has a function D3D9 does not know.
 # - A shader D3D9 refuses, in a test that is about the emitter alone: `forms`
 #   and `slopes` compare the forms of an instruction and what the emitter makes
 #   of a slope, in shaders that break the limits of D3D9 throughout. The other

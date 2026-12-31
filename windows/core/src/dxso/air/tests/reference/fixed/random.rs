@@ -446,16 +446,27 @@ impl Half {
 /// open. That is one in thousands, so one in a hundred may.
 fn check(half: &Half, seeds: Range<u64>) {
     const SHOWN: usize = 3;
+    /// Of a hundred numbers of all draws, those the devices have to agree on.
+    const LEAST: usize = 80;
     let mut failing = Vec::new();
     let mut shown = Vec::new();
     let mut silent = Vec::new();
+    let mut compared = [0; 2];
     let most = seeds.clone().count() / 100;
     for seed in seeds {
         let (judgement, state) = half.judge(seed);
         let Judgement { judged, apart, .. } = judgement;
         note(&format!("seed {seed} of fixed {half:?}"), judged, apart);
+        compared = [compared[0] + judged, compared[1] + apart];
         if judgement.failures.is_empty() {
-            if !judgement.says_enough() {
+            // The devices leave a number open where they differ, so there a draw
+            // counts with one for every second vertex or pixel.
+            let is_enough = if IS_MICROSOFT {
+                judged * 2 >= VERTICES
+            } else {
+                judgement.says_enough()
+            };
+            if !is_enough {
                 silent.push(seed);
             }
             continue;
@@ -475,8 +486,13 @@ fn check(half: &Half, seeds: Range<u64>) {
         "the seeds {failing:?} of {half:?} differ\n{shown}"
     );
     assert!(
-        IS_MICROSOFT || silent.len() <= most,
+        silent.len() <= most,
         "the seeds {silent:?} of {half:?} leave most open"
+    );
+    let [judged, apart] = compared;
+    assert!(
+        judged * 100 >= (judged + apart) * LEAST,
+        "the devices leave too much of {half:?} apart: {judged} judged, {apart} apart"
     );
 }
 

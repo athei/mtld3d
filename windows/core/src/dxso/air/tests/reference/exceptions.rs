@@ -54,7 +54,7 @@ pub enum Reach {
     ///
     /// The other is right alone in a test that is written for the instruction.
     /// A random shader can meet habits of both, so there both have to agree.
-    Habit(fn(&Instruction, u8) -> bool),
+    Habit(fn(&Instruction) -> bool),
     /// Nothing: the devices differ from each other, or do not draw it here.
     Nothing,
 }
@@ -66,7 +66,7 @@ impl Exception {
 }
 
 /// Every exception: first those of both devices, then those of one.
-pub const TABLE: [Exception; 55] = [
+pub const TABLE: [Exception; 56] = [
     Exception::new(
         "reflection-without-length",
         Reach::Nothing,
@@ -156,12 +156,12 @@ pub const TABLE: [Exception; 55] = [
     ),
     Exception::new(
         "matrix-of-texbem",
-        Reach::Habit(|instruction, _| instruction.opcode == Opcode::TexBem),
+        Reach::Habit(|instruction| instruction.opcode == Opcode::TexBem),
         "WARP leaves the bump matrix out of `texbem`.",
     ),
     Exception::new(
         "swizzle-of-lit-and-dst",
-        Reach::Habit(|instruction, _| {
+        Reach::Habit(|instruction| {
             instruction.opcode == Opcode::Lit
                 || instruction.opcode == Opcode::Dst && instruction.srcs.iter().any(is_swizzled)
         }),
@@ -170,10 +170,9 @@ pub const TABLE: [Exception; 55] = [
     ),
     Exception::new(
         "last-lane-of-a-coordinate",
-        Reach::Habit(|instruction, major| {
+        Reach::Habit(|instruction| {
             let shaped = InstrFlags::TEX_BIASED | InstrFlags::TEX_PROJECTED;
-            major > 1
-                && (instruction.opcode == Opcode::TexLdL || instruction.flags.intersects(shaped))
+            (instruction.opcode == Opcode::TexLdL || instruction.flags.intersects(shaped))
                 && has_other_last_lane(instruction)
                 && !is_swizzled(&instruction.srcs[1])
         }),
@@ -348,6 +347,13 @@ pub const TABLE: [Exception; 55] = [
          project draws it without fog.",
     ),
     Exception::new(
+        "fog-of-a-lit-vertex",
+        Reach::Nothing,
+        "Without a fog mode the factor is the alpha of the specular colour. Under lighting WARP \
+         and the project take that of the vertex, the reference rasterizer that of the lit \
+         colour.",
+    ),
+    Exception::new(
         "normal-of-a-blended-vertex",
         Reach::Nothing,
         "D3D9 takes a normal through the transposed inverse of each matrix it is blended by, \
@@ -450,7 +456,7 @@ pub fn misleads_warp(program: &DxsoProgram) -> bool {
         let Reach::Habit(holds) = reach else {
             return false;
         };
-        instructions(program).any(|instruction| holds(instruction, program.major))
+        instructions(program).any(holds)
     })
 }
 

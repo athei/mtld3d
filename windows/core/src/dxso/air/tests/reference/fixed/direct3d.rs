@@ -519,8 +519,10 @@ pub fn judge_vertices(
             Call::Render(D3DRS_CLIPPLANEENABLE, planes),
         ]
     };
+    // The fog covers the target the points are found in, so only its own draws have it.
+    let clear = [Call::Render(D3DRS_FOGENABLE, 0)];
     // D3D9 leaves it to a capability whether a plane clips a point of more than a pixel.
-    let clipped = scene.draw(&[], &[&sized(1.0, (1 << state.planes.len()) - 1)]);
+    let clipped = scene.draw(&[], &[&clear, &sized(1.0, (1 << state.planes.len()) - 1)]);
     let sized = sized(SIZE, 0);
     let sprite = [Call::Render(D3DRS_POINTSPRITEENABLE, 1)];
     let mut shown = Vec::new();
@@ -538,11 +540,11 @@ pub fn judge_vertices(
             .map(|row| (row, f32::INFINITY)),
     );
     for (registers, distance) in rows {
-        let targets = scene.draw_within(registers, &[&sized], distance);
+        let targets = scene.draw_within(registers, &[&clear, &sized], distance);
         shown.extend(targets.into_iter().skip(1).take(registers.len()));
     }
-    let places = scene.draw_within(&[a(0)], &[&sized, &sprite], PLACE_STEP);
-    let whole = scene.draw_within(&[a(0)], &[&sprite], PLACE_STEP);
+    let places = scene.draw_within(&[a(0)], &[&clear, &sized, &sprite], PLACE_STEP);
+    let whole = scene.draw_within(&[a(0)], &[&clear, &sprite], PLACE_STEP);
     let dark = [Call::Render(D3DRS_FOGCOLOR, 0)];
     let fogs = scene.draw(&[], &[&sized, &dark]);
     // With a perspective projection the fog of a pixel goes by its `w`, else by its depth.

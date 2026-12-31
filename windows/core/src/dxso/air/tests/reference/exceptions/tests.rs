@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use super::{
     super::{
         super::program::{
-            BREAK, CALL, CALLNZ, DST, DSX, Dst, ENDREP, GREATER, LABEL, LIT, MOV, P0, Program, REP,
-            RET, SETP, Src, TEXBEM, TEXBEML, TEXLD, TEXLDL, a, boolean, c, int, label, o, oc, r, s,
-            v,
+            BEM, BREAK, CALL, CALLNZ, DST, DSX, Dst, ENDREP, GREATER, LABEL, LIT, MOV, P0, Program,
+            REP, RET, Reg, SETP, Src, TEXBEM, TEXBEML, TEXLD, TEXLDL, a, boolean, c, int, label, o,
+            oc, r, s, v,
         },
         Options,
         arithmetic::{Rules, compute},
@@ -25,7 +25,7 @@ fn about(program: &Program) -> Vec<&'static str> {
     let program = program.parse();
     let holds = |exception: &&Exception| match exception.reach {
         Reach::Instruction(holds) => instructions(&program).any(holds),
-        Reach::Habit(holds) => instructions(&program).any(|next| holds(next, program.major)),
+        Reach::Habit(holds) => instructions(&program).any(holds),
         _ => false,
     };
     TABLE
@@ -63,6 +63,8 @@ fn an_exception_opens_the_instructions_it_is_about() {
         let to: Dst = a(1).all();
         Program::pixel_1(1).op(opcode, to, &[a(0).read()])
     };
+    let bumped =
+        |to: Reg, first: Src| Program::pixel_1(4).op(BEM, to.write(3), &[first, r(1).read()]);
     let of_model_1 = Program::pixel_1(4).op(
         TEXLD,
         r(0).all(),
@@ -89,12 +91,19 @@ fn an_exception_opens_the_instructions_it_is_about() {
         (coordinate(turned), Some("last-lane-of-a-coordinate")),
         (of_model_1, None),
         (texture(TEXBEM), Some("matrix-of-texbem")),
+        (bumped(r(1), r(1).swizzle(lanes)), Some("operands-of-bem")),
+        (bumped(r(1), r(1).read()), None),
+        (bumped(r(3), r(1).swizzle(lanes)), None),
         (texture(TEXBEML), Some("luminance-in-model-1")),
     ];
     for (number, (program, expected)) in cases.iter().enumerate() {
         let expected: Vec<_> = expected.iter().copied().collect();
         assert_eq!(about(program), expected, "case {number}");
-        let of_both = ["luminance-in-model-1", "swizzle-of-a-vertex-sampler"];
+        let of_both = [
+            "luminance-in-model-1",
+            "operands-of-bem",
+            "swizzle-of-a-vertex-sampler",
+        ];
         let is_of_warp = expected.iter().any(|name| !of_both.contains(name));
         assert_eq!(misleads_warp(&program.parse()), is_of_warp, "case {number}");
     }

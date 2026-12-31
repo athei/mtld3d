@@ -316,7 +316,9 @@ unless its entry says otherwise.
   types: capability probes and creation report `D3DERR_NOTAVAILABLE`.
 - The fixed-function texture operation `D3DTOP_PREMODULATE`: absent from
   `TextureOpCaps`, and a stage that names it is warned once and runs as
-  `D3DTOP_SELECTARG1`.
+  `D3DTOP_SELECTARG1`. WARP and the reference rasterizer also multiply the
+  colour of a `D3DTA_CURRENT` in the next stage by the texture of that stage,
+  and differ about its alpha.
 - DEFAULT offscreen cross-format `StretchRect` outside the narrow normalized
   codecs and A16B16G16R16/A32B32G32R32F into A8R8G8B8 returns
   `D3DERR_INVALIDCALL`. Wide-to-wide conversion and offscreen scaling remain

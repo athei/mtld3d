@@ -4,8 +4,14 @@
 //! samples. An input taken there leaves the range of the three vertices.
 //! D3D9 takes the colours from `ps_2_0` on and an input with `_centroid` at a
 //! covered place instead. It does not say which one, so only the range counts.
+//! The stages of the fixed function take their colours at the centre.
 
-use mtld3d_types::{D3DDECL_END, D3DDECLMETHOD_DEFAULT, D3DDECLTYPE_FLOAT4, D3DVERTEXELEMENT9};
+use mtld3d_types::{
+    D3DDECL_END, D3DDECLMETHOD_DEFAULT, D3DDECLTYPE_FLOAT4, D3DRS_TEXTUREFACTOR, D3DTA_COMPLEMENT,
+    D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTA_TFACTOR, D3DTOP_DISABLE, D3DTOP_MODULATE4X,
+    D3DTOP_SUBTRACT, D3DTSS_ALPHAARG1, D3DTSS_ALPHAARG2, D3DTSS_ALPHAOP, D3DTSS_COLORARG1,
+    D3DTSS_COLORARG2, D3DTSS_COLOROP, D3DVERTEXELEMENT9,
+};
 
 use super::{
     super::{
@@ -14,7 +20,7 @@ use super::{
         },
         Inputs, PIXEL_SIZE,
     },
-    Devices, Draw, Image, SLOTS, number,
+    Call, Devices, Draw, Image, SLOTS, number,
 };
 use crate::dxso::DeclUsage;
 
@@ -23,8 +29,8 @@ const FLOATS: usize = 8;
 /// Pixels of a side of the square around a triangle.
 const CELL: usize = 4;
 
-/// Sixteen triangles without an edge along the pixels.
-fn triangles() -> Vec<f32> {
+/// Sixteen triangles without an edge along the pixels, with shares between two numbers.
+fn triangles([low, high]: [f32; 2]) -> Vec<f32> {
     const CORNERS: [[f32; 2]; 3] = [[0.15, 0.35], [3.6, 1.2], [1.3, 3.75]];
     let cells = PIXEL_SIZE / CELL;
     let mut vertices = Vec::new();
@@ -37,8 +43,8 @@ fn triangles() -> Vec<f32> {
                 let place = turned[axis + cell % 2].mul_add(0.85, shift);
                 (first[axis] + place) * 2.0 / number(PIXEL_SIZE) - 1.0
             });
-            let mut share = [0.0; 4];
-            share[number_of] = 1.0;
+            let mut share = [low; 4];
+            share[number_of] = high;
             vertices.extend([x, -y, 0.5, 1.0]);
             vertices.extend(share);
         }
@@ -95,8 +101,66 @@ fn outside_in_model_1(minor: u32, input: Src) -> [Program; 2] {
     })
 }
 
+/// As [`outside`], by the stages of the fixed function, for a factor that is the largest colour.
+///
+/// The smallest is what the factor leaves of one.
+fn outside_in_stages(argument: u32, factor: u8) -> [Vec<Call>; 2] {
+    let rest = D3DTA_TFACTOR | D3DTA_COMPLEMENT;
+    [[argument, D3DTA_TFACTOR], [rest, argument]].map(|operands| {
+        let larger = (D3DTOP_MODULATE4X, [D3DTA_CURRENT, D3DTA_TFACTOR]);
+        let last = (D3DTOP_DISABLE, [D3DTA_CURRENT; 2]);
+        let stages = [(D3DTOP_SUBTRACT, operands), larger, larger, last];
+        let calls = (0..)
+            .zip(stages)
+            .flat_map(|(stage, (operation, [first, second]))| {
+                [
+                    (D3DTSS_COLOROP, operation),
+                    (D3DTSS_COLORARG1, first),
+                    (D3DTSS_COLORARG2, second),
+                    (D3DTSS_ALPHAOP, operation),
+                    (D3DTSS_ALPHAARG1, first),
+                    (D3DTSS_ALPHAARG2, second),
+                ]
+                .map(|(state, value)| Call::Stage(stage, state, value))
+            });
+        let factor = u32::from_ne_bytes([factor; 4]);
+        std::iter::once(Call::Render(D3DRS_TEXTUREFACTOR, factor))
+            .chain(calls)
+            .collect()
+    })
+}
+
+/// The two draws that show what of an input is above and what is below its vertices.
+struct Case {
+    /// The model of the vertex shader.
+    major: u32,
+    range: [f32; 2],
+    /// The shader of a draw, or none for the fixed function, and its states.
+    draws: [(Option<Vec<u32>>, Vec<Call>); 2],
+}
+
+impl Case {
+    fn of_shaders(major: u32, shaders: &[Program; 2]) -> Self {
+        let draws = shaders.each_ref();
+        Self {
+            major,
+            range: [0.0, 1.0],
+            draws: draws.map(|shader| (Some(shader.tokens()), Vec::new())),
+        }
+    }
+
+    fn of_stages(argument: u32, factor: u8) -> Self {
+        let high = f32::from(factor) / 255.0;
+        Self {
+            major: 2,
+            range: [1.0 - high, high],
+            draws: outside_in_stages(argument, factor).map(|calls| (None, calls)),
+        }
+    }
+}
+
 /// Whether an input leaves the range of its vertices, on WARP and on the reference rasterizer.
-fn leaves(devices: &Devices, major: u32, shaders: &[Program; 2]) -> [bool; 2] {
+fn leaves(devices: &Devices, case: &Case) -> [bool; 2] {
     let element = |offset: u16, usage: DeclUsage| D3DVERTEXELEMENT9 {
         stream: 0,
         offset,
@@ -105,15 +169,15 @@ fn leaves(devices: &Devices, major: u32, shaders: &[Program; 2]) -> [bool; 2] {
         usage: usage as u8,
         usage_index: 0,
     };
-    let vertex = vertex(major).tokens();
-    let vertices = triangles();
+    let vertex = vertex(case.major).tokens();
+    let vertices = triangles(case.range);
     let inputs = Inputs::new(1);
     let warp = devices.warp.as_ref().expect("both devices");
     [warp, &devices.reference].map(|device| {
-        shaders.iter().any(|shader| {
+        case.draws.iter().any(|(shader, calls)| {
             let draw = Draw {
                 vertex: Some(&vertex),
-                pixel: Some(&shader.tokens()),
+                pixel: shader.as_deref(),
                 elements: &[
                     element(0, DeclUsage::Position),
                     element(16, DeclUsage::Texcoord),
@@ -126,7 +190,7 @@ fn leaves(devices: &Devices, major: u32, shaders: &[Program; 2]) -> [bool; 2] {
                 targets: 1,
                 images: [Some(Image::Varied); SLOTS],
                 inputs: &inputs,
-                calls: &[],
+                calls: &[calls],
                 has_depth: false,
             };
             device.accept(&draw).expect("valid shaders");
@@ -191,8 +255,22 @@ fn inputs_come_from_the_centre_or_from_a_covered_place() {
         ),
     ];
     let mut wrong = Vec::new();
-    for (name, model, shaders, expected) in cases {
-        let [warp, reference] = leaves(&devices, model.max(2), &shaders);
+    let shaders = cases.map(|(name, model, shaders, expected)| {
+        (name, Case::of_shaders(model.max(2), &shaders), expected)
+    });
+    // The stages read a colour at the centre, limited to what a colour can be.
+    let stages = [
+        ("diffuse", Case::of_stages(D3DTA_DIFFUSE, 255), false),
+        ("specular", Case::of_stages(D3DTA_SPECULAR, 255), false),
+        ("diffuse to 3/4", Case::of_stages(D3DTA_DIFFUSE, 191), true),
+        (
+            "specular to 3/4",
+            Case::of_stages(D3DTA_SPECULAR, 191),
+            true,
+        ),
+    ];
+    for (name, case, expected) in shaders.into_iter().chain(stages) {
+        let [warp, reference] = leaves(&devices, &case);
         println!("{name}: outside on WARP {warp}, on REF {reference}, by the text {expected}");
         if warp == reference && warp != expected {
             wrong.push(name);
