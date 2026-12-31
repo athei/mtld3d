@@ -4,10 +4,10 @@
 //! with its inputs and the numbers D3D9 gives for them.
 //!
 //! - `the_lowering_avoids_every_fault` draws the rows and is part of the gate.
-//! - `metal_has_its_faults` in [`faults`] asks Metal for the same computation without the
-//!   workaround and prints `VERDICT <row>: fixed` or `VERDICT <row>: FAULT`.
-//!   It depends on macOS and the GPU, so it is ignored and never fails for a
-//!   fault. `make test-unit-faults` runs it.
+//! - `metal_has_its_faults` in [`faults`] asks Metal for the same computation
+//!   without the workaround and prints `VERDICT <row>: fixed` or
+//!   `VERDICT <row>: FAULT`. It depends on macOS and the GPU, so it is ignored
+//!   and never fails for a fault. `make test-unit-faults` runs it.
 //!
 //! A workaround whose row says `fixed` on every supported macOS can go.
 

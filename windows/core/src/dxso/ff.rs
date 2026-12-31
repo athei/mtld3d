@@ -1010,8 +1010,8 @@ impl FfPsKey {
     /// - A stage the emitter writes nothing for keys as one silent stage: a
     ///   stage writing a temporary nothing reads, and a bump-environment stage
     ///   whose next stage does not sample, that is itself displaced, or that
-    ///   has neither a texture to displace with nor a luminance scale. Silent stages that end the
-    ///   cascade end it at the first of them instead.
+    ///   has neither a texture to displace with nor a luminance scale. Silent
+    ///   stages that end the cascade end it at the first of them instead.
     /// - A stage keeps its texture only where the function samples it
     ///   (`emitted_stage_mask`): any other stage's texture is neither
     ///   declared nor named. Only a sampled stage's coordinate is divided, so
@@ -2540,8 +2540,8 @@ const fn source_reads_vertex_colour(source: u8, flags: MatColorFlags) -> bool {
 // user-shader path in `emit.rs::emit_ps_function`.
 fn emit_ps(out: &mut String, ps: &FfPsKey, variant: VariantKey) {
     // The cascade ends at the first stage that is disabled or names a missing
-    // texture. Each stage's expressions are built once; a bump-environment stage has none, since it
-    // writes no register.
+    // texture. Each stage's expressions are built once; a bump-environment
+    // stage has none, since it writes no register.
     let active = ps.active_stages();
     let exprs: Vec<Option<(String, StageAlpha)>> = active
         .iter()
