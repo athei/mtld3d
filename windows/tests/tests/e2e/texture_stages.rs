@@ -3152,14 +3152,15 @@ fn bump_env_moves_only_the_first_two_coordinates_of_a_cube_destination() {
     );
 }
 
-/// An unbound bump stage takes the unbound-texture rule, or reads a zero texel.
+/// An unbound bump stage ends the cascade or reads a zero texel.
 ///
 /// Stage 1 modulates its white texel's alpha by CURRENT's and stage 2
 /// replicates the result into the colour. With its default `D3DTA_TEXTURE`
 /// argument the bump stage ends the cascade ahead of its own alpha operation,
 /// which leaves the diffuse red. With arguments that name no texture it stays
-/// a bump stage, writes no alpha and leaves the diffuse 0xff. The luminance variant then scales stage 1 by `saturate(loffset)`
-/// alone, since the missing texel's luminance is zero.
+/// a bump stage, writes no alpha and leaves the diffuse 0xff. The luminance
+/// variant then scales stage 1 by `saturate(loffset)` alone, since the missing
+/// texel's luminance is zero.
 #[test]
 fn an_unbound_bump_stage_ends_the_cascade_or_reads_a_zero_texel() {
     use mtld3d_types::{
