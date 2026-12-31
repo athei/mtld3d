@@ -303,7 +303,9 @@ const fn pixel_format(format: Format) -> MTLPixelFormat {
 
 /// Build a pipeline and return the file Metal archives its native code in.
 ///
-/// `scratch` names a file this writes and removes again.
+/// `scratch` names a file this writes and removes again. Metal also leaves a
+/// folder in the caches of the process, so a mode that calls this runs in
+/// [`super::own_caches::run`].
 pub fn archive(
     vertex: &Source,
     pixel: &Source,

@@ -24,7 +24,9 @@
 //! runs a variant twice, or a round again, to show its noise.
 //!
 //! Nothing is written outside the work directory, which keeps what Apple's
-//! compiler made for the next run, and Metal's own caches. Time only a
+//! compiler made for the next run, and Metal's own caches. Those of `parity`
+//! and `gpu` are in `mtld3d.air-parity-run.<pid>` in the user's cache directory
+//! and go when the run ends; one that is killed leaves them. Time only a
 //! `production` build, on a quiet machine:
 //! `cargo build --profile production -p mtld3d-core --features
 //! mtld3d-core/disk-cache --target aarch64-apple-darwin --example air_parity`.
@@ -58,6 +60,8 @@ mod gpu;
 mod metal;
 #[path = "air_parity/native.rs"]
 mod native;
+#[path = "air_parity/own_caches.rs"]
+mod own_caches;
 #[path = "air_parity/parity.rs"]
 mod parity;
 #[path = "air_parity/random.rs"]
@@ -106,6 +110,10 @@ fn main() -> ExitCode {
         worker::serve().map(|()| true)
     } else {
         match parse(args) {
+            // Only these make archives, and `build` starts workers with caches of their own.
+            Ok(args) if matches!(args.mode, Mode::Parity | Mode::Gpu) => {
+                own_caches::run(|| run(&args))
+            }
             Ok(args) => run(&args),
             Err(error) => {
                 eprintln!("{error}");
