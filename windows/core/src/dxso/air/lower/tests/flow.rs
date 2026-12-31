@@ -205,6 +205,7 @@ fn a_predicate_chooses_a_side() {
     }
 }
 
+/// The runtime of Microsoft refuses such a shader; the emitter gives it the meaning of a write.
 #[test]
 fn a_comparison_under_a_predicate_leaves_the_other_lanes() {
     for modifier in [0, NOT] {
@@ -214,18 +215,20 @@ fn a_comparison_under_a_predicate_leaves_the_other_lanes() {
             .op_if(gate, SETP | GREATER, P0.all(), &[v(0).read(), c(3).read()])
             .op(MOV, r(0).all(), &[c(0).read()])
             .op_if(P0.read(), MOV, r(0).all(), &[c(1).read()]);
-        run("setp under p0", &program, &inputs(), 0b11, |input| {
-            let above = |bounds: [f32; 4]| array::from_fn(|lane| input[lane] > bounds[lane]);
-            let [first, second]: [[bool; 4]; 2] = [[0.0; 4], SKIPPED].map(above);
-            let lanes = array::from_fn(|lane| {
-                let is_second = first[lane] == (modifier == 0);
-                if is_second { second[lane] } else { first[lane] }
+        refused("setp instruction cannot be predicated", || {
+            run("setp under p0", &program, &inputs(), 0b11, |input| {
+                let above = |bounds: [f32; 4]| array::from_fn(|lane| input[lane] > bounds[lane]);
+                let [first, second]: [[bool; 4]; 2] = [[0.0; 4], SKIPPED].map(above);
+                let lanes = array::from_fn(|lane| {
+                    let is_second = first[lane] == (modifier == 0);
+                    if is_second { second[lane] } else { first[lane] }
+                });
+                let is_kept = lanes != second;
+                (
+                    u32::from(is_kept),
+                    lanes.map(|is_set| f32::from(u8::from(is_set))),
+                )
             });
-            let is_kept = lanes != second;
-            (
-                u32::from(is_kept),
-                lanes.map(|is_set| f32::from(u8::from(is_set))),
-            )
         });
     }
 }
