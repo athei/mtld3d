@@ -8,6 +8,12 @@
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 3 }
 
+# The ignored tests that draw many random shaders took up to 68 s each on an
+# 18-core machine under load, so a slow one gets fifteen minutes.
+[[profile.default.overrides]]
+filter = 'test(/(many|fresh)_random/)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
 # The AIR tests on the two Direct3D 9 devices of Windows, WARP and the
 # reference rasterizer (.github/workflows/air-windows.yml). They draw the
 # bytecode of the tests there, and a number counts only where both devices
@@ -15,8 +21,8 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 #
 # - Infinite numbers. The project draws 1e19 and has options of its emitter for
 #   infinity and for zero times infinity; the devices follow neither.
-# - The depth, the fog, the shade mode or the sample mask, which a D3D9 device has
-#   outside the shader and the tests do not set there. They do set the alpha
+# - The depth, the fog, the shade mode or the sample mask, which a D3D9 device
+#   has outside the shader and the tests do not set there. They do set the alpha
 #   test, but its reference has eight bits, and the test of its functions
 #   compares with a half and has a function D3D9 does not know.
 # - A shader D3D9 refuses, in a test that is about the emitter alone: `forms`

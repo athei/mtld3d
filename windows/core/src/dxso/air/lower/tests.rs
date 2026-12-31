@@ -17,6 +17,8 @@ use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};
 
 #[cfg(target_os = "macos")]
 mod centroid;
+#[cfg(target_os = "macos")]
+mod cost;
 mod flow;
 mod forms;
 #[cfg(target_os = "macos")]

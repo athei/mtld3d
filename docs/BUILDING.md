@@ -248,6 +248,26 @@ ones finish and fails, so a test that never returns ends the leg within
 minutes instead of at the CI job's time limit. The slowest unit test takes a
 few seconds on a hosted runner.
 
+Two more targets run unit tests that `make test-unit` leaves out. `make
+test-unit-random` draws random shaders built from AIR and compares them with an
+interpreter of the D3D9 bytecode. It takes its seeds from the date, needs
+several minutes and prints a failing seed with the call that repeats it. `make
+test-unit-faults` reports which faults of Apple's shader compiler this macOS
+has. `air-weekly.yml` runs both once a week.
+
+The three together check the AIR emitter on a Mac with another chip or macOS.
+They need rustup, Xcode's command line tools and this checkout, no Wine and no
+llvm-mingw:
+
+```
+make setup-rust setup-nextest
+make -k test-unit test-unit-random test-unit-faults > air-check.txt 2>&1
+```
+
+Send `air-check.txt` with the output of `sw_vers` and of
+`sysctl -n machdep.cpu.brand_string`. `-k` runs the later targets after a
+failed one; `test-unit` itself starts no new tests after its first failure.
+
 `make test` runs the end-to-end suite four times: once against the native
 build, without Wine (`test-e2e-native-d3d`, below), and three times under
 `WINE_SDK`, each leg named after its test binaries. `test-e2e-i686`
@@ -436,10 +456,11 @@ naming it when it is unset or points at the wrong thing.
   `clean-isolated`, `clean-isolated-orphans`, `clean-bench-ab`,
   `upgrade`, `upgrade-incompat`, `setup` and its `setup-*` pieces, `fetch`,
   `test-isolation`, `test-e2e-discovery`, `test-clock-measure`,
-  `test-notproton` and `clock-measure-report`. A make naming only those runs
-  with it unset and fetches nothing; a make naming any other goal, or none,
-  takes the fetched tree when it is unset, and under CI stops
-  ([Prerequisites](#prerequisites)). The PE builds, lints and docs take
+  `test-notproton`, `clock-measure-report` and the unit tests,
+  `test-unit`, `test-unit-perf`, `test-unit-random` and `test-unit-faults`.
+  A make naming only those runs with it unset and fetches nothing; a make
+  naming any other goal, or none, takes the fetched tree when it is unset, and
+  under CI stops ([Prerequisites](#prerequisites)). The PE builds, lints and docs take
   `winebuild` and the link archives from it, and `make install` and every
   Wine test, conformance and benchmark leg install into it or into a clone of
   it and run under it.

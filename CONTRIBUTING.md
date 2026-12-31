@@ -785,8 +785,9 @@ CI runs one Wine, the arm64 Wine of the Mach9 release the Makefile pins
 draft job runs on `ubuntu-latest`). Each test leg is named after the
 Makefile target it runs, and a Wine leg after its test binary: the e2e legs
 `i686`, `x86_64`, the native ARM64 `arm64` and `native-d3d`, the macOS build
-against the native dylib, the conformance legs `i686` and `x86_64`, and one
-scaled leg of each suite, `i686-scale`. Every conformance leg runs that
+against the native dylib, the conformance legs `i686` and `x86_64`, and of
+each suite one scaled leg, `i686-scale`, and one with `shader.language = air`,
+`i686-air`. Every conformance leg runs that
 release's `d3d9_test.exe`; the `native-d3d` leg runs no Wine and skips its
 download.
 
@@ -820,7 +821,9 @@ frame is rasterized smaller; a test that needs single-pixel resolution asks
 `render_scale_is_identity()` and pins its exact shape at the identity rather
 than failing that leg, and the conformance sites that cannot (a probe on a
 colour boundary) are classified under "The scaled leg" in
-`unix/conformance/CONFORMANCE.md`. A conformance subtest that dies now and
+`unix/conformance/CONFORMANCE.md`. The `i686-air` legs also fail when a log
+shows a shader whose AIR was refused, since such a shader is built from MSL
+and draws the right picture. A conformance subtest that dies now and
 then is caught by dispatching with `conformance_repeat=<n>`, which runs it
 that many times on every conformance job and uploads each run's raw output,
 ending in how the process ended, with the layer's debug log beside it. Every
@@ -857,6 +860,14 @@ request outside those paths never gets one.
 - The run's summary lists the shaders the devices did not draw and the numbers
   they differ in. The tests left out are in the `direct3d` profile of
   `windows/.config/nextest.toml`.
+
+`.github/workflows/air-weekly.yml` runs once a week and by hand, on macOS 26
+and macOS 27: those faults, random shaders with the seeds of the day (`make
+test-unit-random`), and on macOS 26 the unit tests. It gates no pull request.
+GitHub emails a failed scheduled run to whoever last edited its cron line. A
+random failure prints its seed and the call that repeats it. Repeat that call:
+a re-run of the job on a later day draws other seeds. A fault Apple fixed shows
+as a notice on the run.
 
 The end-to-end legs run the Makefile's four tests at a time in CI, as they do
 locally. The probe workflow's `Paravirtual: concurrent device creation` rows
