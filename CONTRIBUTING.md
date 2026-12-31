@@ -832,6 +832,14 @@ touches the render or shader-emission path.
 image exposes to Metal and whether the pinned Wine boots a prefix there; run
 it on an image before moving the legs to it.
 
+It also prints which faults of Metal's shader compiler that the AIR emitter
+works around are still there, as `make test-unit-faults` does on your machine:
+a `VERDICT <row>: fixed` or `VERDICT <row>: FAULT` line per fault. The rows are
+in `windows/core/src/dxso/air/tests/workarounds.rs`. `make test-unit` draws the
+same shaders and fails when a workaround breaks. A new workaround in the AIR
+emitter comes with a row there. One whose row says `fixed` on every macOS
+mtld3d supports can go.
+
 The end-to-end legs run the Makefile's four tests at a time in CI, as they do
 locally. The probe workflow's `Paravirtual: concurrent device creation` rows
 are the evidence that the runner's GPU creates devices concurrently; when a

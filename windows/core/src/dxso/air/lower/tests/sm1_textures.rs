@@ -16,7 +16,7 @@ use crate::dxso::{
     TextureType, VariantFlags,
     air::tests::{
         disassembly::Module,
-        metal::{CLEAR, Image},
+        image::{CLEAR, Image},
     },
 };
 
@@ -68,8 +68,7 @@ fn shown(program: Program, index: u32) -> Program {
 
 /// The first pixel, equal in both shaders.
 fn drawn(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> [f32; 4] {
-    let targets = agree(name, &program.parse(), variant, inputs);
-    targets[0][0]
+    draw_model_one(name, program, variant, inputs, true)[0][0]
 }
 
 /// Draw a sample of stage 0 and judge it by a `ps_2_0` shader that samples the same.
@@ -81,6 +80,7 @@ fn sampled(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) 
         .sampler(0, TextureType::Texture2D)
         .op(TEXLD | control, r(0).all(), &[a(0).read(), s(0).read()])
         .op(MOV, oc(0).all(), &[r(0).read()]);
+    // The limit of the last colour leaves a texel of this texture alone.
     let targets = agree(name, &program.parse(), variant, inputs);
     reference::assert_pixels(name, &equal.parse(), variant, inputs, &targets);
     targets[0][0]
@@ -88,9 +88,7 @@ fn sampled(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) 
 
 /// The pixels of the AIR shader, whatever the twin draws.
 fn pixels(name: &str, program: &Program, variant: VariantKey, inputs: &Inputs) -> Pixels {
-    let comparison = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, inputs);
-    let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"));
-    comparison.air
+    draw_model_one(name, program, variant, inputs, false)
 }
 
 #[test]
@@ -580,6 +578,8 @@ fn a_matrix_makes_the_coordinate() {
 }
 
 /// A product past the largest number stays infinite through the choice of `cnd`.
+///
+/// The pixels show 8 for it, the largest number [`draw_model_one`] lets through.
 #[test]
 fn cnd_chooses_an_infinite_product() {
     let mut inputs = inputs(&[[1.0; 4], [3e38; 4]]);
@@ -601,7 +601,7 @@ fn cnd_chooses_an_infinite_product() {
         "{attributes}"
     );
     for (alpha, expected) in [
-        (c(0).lane(3), [f32::INFINITY; 4]),
+        (c(0).lane(3), [8.0; 4]),
         (c(0).lane(0), [0.25, 0.5, 0.75, 1.0]),
     ] {
         let targets = pixels("cnd", &program(alpha), variant, &inputs);

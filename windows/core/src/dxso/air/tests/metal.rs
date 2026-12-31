@@ -9,15 +9,15 @@ use objc2_foundation::{NSAutoreleasePool, NSError, NSString};
 use objc2_metal::{
     MTLClearColor, MTLCommandBuffer, MTLCommandBufferError, MTLCommandBufferErrorDomain,
     MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction,
-    MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDepthClipMode, MTLDepthStencilDescriptor,
-    MTLDevice, MTLLanguageVersion, MTLLibrary, MTLLoadAction, MTLMathMode, MTLOrigin,
-    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor,
-    MTLSamplerMipFilter, MTLScissorRect, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureType, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat,
-    MTLViewport,
+    MTLCompileOptions, MTLDepthClipMode, MTLDepthStencilDescriptor, MTLDevice, MTLLanguageVersion,
+    MTLLibrary, MTLLoadAction, MTLMathMode, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
+    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMipFilter,
+    MTLScissorRect, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
+    MTLTextureType, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat, MTLViewport,
 };
 
+use super::image::{CLEAR, Image, PIXEL_BYTES, VERTEX_BYTES, attribute_floats, number};
 use crate::dxso::{PS_ENTRY, VS_ENTRY};
 
 mod tests;
@@ -33,26 +33,8 @@ unsafe extern "C" {
     fn dispatch_release(object: *mut c_void);
 }
 
-/// Bytes from one vertex to the next: sixteen `float4` attributes.
-pub const VERTEX_BYTES: usize = 256;
-
 /// Attributes a vertex can have.
 const ATTRIBUTES: usize = 23;
-
-/// The float of a vertex an attribute starts at.
-///
-/// The first sixteen have rows of their own; the others lie across them.
-pub const fn attribute_floats(index: usize) -> usize {
-    if index < 16 {
-        index * 4
-    } else {
-        (index - 16) * 4 + 1
-    }
-}
-/// The value every pixel of a target starts with.
-pub const CLEAR: f32 = -77.0;
-/// Bytes of one pixel of a target.
-const PIXEL_BYTES: usize = 16;
 
 /// One stage of a pipeline, in either form.
 pub enum Source<'a> {
@@ -99,129 +81,6 @@ pub struct Draw {
 
 /// Slots both stages have for samplers.
 const SAMPLERS: usize = 16;
-
-/// A test texture. All but the last tell their position by their texels.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Image {
-    /// `x`, `y`, 7 and the level.
-    Flat,
-    /// `x`, `y`, the face and the level.
-    Cube,
-    /// `x`, `y`, `z` and the level.
-    Volume,
-    /// `(x + 8 * y + 32 * level) / 128`.
-    Depth,
-    /// A 2D texture with another number from zero to one in every lane.
-    Varied,
-}
-
-/// One level of one slice of a texture.
-struct Mip {
-    level: usize,
-    slice: usize,
-    size: [usize; 3],
-    bytes: Vec<u8>,
-}
-
-impl Image {
-    pub const ALL: [Self; 4] = [Self::Flat, Self::Cube, Self::Volume, Self::Depth];
-    const LEVELS: usize = 3;
-
-    /// Width, height and depth of the top level.
-    const fn size(self) -> [usize; 3] {
-        match self {
-            Self::Flat | Self::Depth | Self::Varied => [8, 4, 1],
-            Self::Cube => [4, 4, 1],
-            Self::Volume => [8, 4, 2],
-        }
-    }
-
-    const fn texel_bytes(self) -> usize {
-        match self {
-            Self::Depth => 4,
-            _ => PIXEL_BYTES,
-        }
-    }
-
-    fn describe(self, descriptor: &MTLTextureDescriptor) {
-        descriptor.setTextureType(match self {
-            Self::Flat | Self::Depth | Self::Varied => MTLTextureType::Type2D,
-            Self::Cube => MTLTextureType::TypeCube,
-            Self::Volume => MTLTextureType::Type3D,
-        });
-        descriptor.setPixelFormat(match self {
-            Self::Depth => MTLPixelFormat::Depth32Float,
-            _ => MTLPixelFormat::RGBA32Float,
-        });
-        let [width, height, depth] = self.size();
-        // SAFETY: the size is within the limits of every texture type.
-        unsafe { descriptor.setWidth(width) };
-        // SAFETY: as above.
-        unsafe { descriptor.setHeight(height) };
-        // SAFETY: only the volume is deeper than one.
-        unsafe { descriptor.setDepth(depth) };
-        // SAFETY: the smallest side, four, has three levels.
-        unsafe { descriptor.setMipmapLevelCount(Self::LEVELS) };
-        descriptor.setStorageMode(MTLStorageMode::Shared);
-    }
-
-    fn mips(self) -> Vec<Mip> {
-        let slices = if self == Self::Cube { 6 } else { 1 };
-        (0..Self::LEVELS)
-            .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-            .map(|(level, slice)| Mip {
-                level,
-                slice,
-                size: self.size().map(|side| (side >> level).max(1)),
-                bytes: self.texels(level, slice),
-            })
-            .collect()
-    }
-
-    /// The texel of [`Self::Varied`] at a place of a level.
-    pub fn varied_texel([x, y]: [usize; 2], level: usize) -> [f32; 4] {
-        let first = 4 * (x + 8 * y + 32 * level) + 1;
-        [0, 1, 2, 3].map(|lane| number((first + lane) * 149 % 509) / 509.0)
-    }
-
-    fn texels(self, level: usize, slice: usize) -> Vec<u8> {
-        let [width, height, depth] = self.size().map(|side| (side >> level).max(1));
-        let mut texels = Vec::new();
-        for z in 0..depth {
-            for y in 0..height {
-                for x in 0..width {
-                    let third = match self {
-                        Self::Flat => 7,
-                        Self::Cube => slice,
-                        Self::Volume => z,
-                        Self::Depth => {
-                            texels.push(number(x + 8 * y + 32 * level) / 128.0);
-                            continue;
-                        }
-                        Self::Varied => {
-                            texels.extend(Self::varied_texel([x, y], level));
-                            continue;
-                        }
-                    };
-                    texels.extend([x, y, third, level].map(number));
-                }
-            }
-        }
-        bytes(&texels)
-    }
-}
-
-fn number(value: usize) -> f32 {
-    f32::from(u16::try_from(value).expect("a small number"))
-}
-
-/// The bytes of `values`, as a buffer or a texture holds them.
-pub fn bytes(values: &[f32]) -> Vec<u8> {
-    values
-        .iter()
-        .flat_map(|value| value.to_le_bytes())
-        .collect()
-}
 
 /// Build a pipeline and fail with Metal's message when it refuses a stage or the pair.
 pub fn build(vertex: &Source<'_>, pixel: &Source<'_>, targets: &Targets) {
@@ -283,7 +142,7 @@ fn attempt(
 ) -> Result<Vec<Vec<[f32; 4]>>, OutOfMemory> {
     // SAFETY: the pool is made and, as the first local, dropped last on this thread.
     let _pool = unsafe { NSAutoreleasePool::new() };
-    let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
+    let device = test_device!().expect("a Metal device");
     let options = MTLCompileOptions::new();
     options.setLanguageVersion(MTLLanguageVersion::Version2_4);
     options.setPreserveInvariance(true);
@@ -397,7 +256,7 @@ fn attempt(
     }
     for (slot, image) in draw.textures.iter().enumerate() {
         let descriptor = MTLTextureDescriptor::new();
-        image.describe(&descriptor);
+        describe(*image, &descriptor);
         let texture = texture(&descriptor);
         for mip in image.mips() {
             let [width, height, _] = mip.size;
@@ -532,6 +391,28 @@ fn describe_pipeline(descriptor: &MTLRenderPipelineDescriptor, targets: &Targets
         unsafe { buffer.setStride(VERTEX_BYTES) };
         descriptor.setVertexDescriptor(Some(&layout));
     }
+}
+
+fn describe(image: Image, descriptor: &MTLTextureDescriptor) {
+    descriptor.setTextureType(match image {
+        Image::Flat | Image::Depth | Image::Varied | Image::Signed => MTLTextureType::Type2D,
+        Image::Cube => MTLTextureType::TypeCube,
+        Image::Volume => MTLTextureType::Type3D,
+    });
+    descriptor.setPixelFormat(match image {
+        Image::Depth => MTLPixelFormat::Depth32Float,
+        _ => MTLPixelFormat::RGBA32Float,
+    });
+    let [width, height, depth] = image.size();
+    // SAFETY: the size is within the limits of every texture type.
+    unsafe { descriptor.setWidth(width) };
+    // SAFETY: as above.
+    unsafe { descriptor.setHeight(height) };
+    // SAFETY: only the volume is deeper than one.
+    unsafe { descriptor.setDepth(depth) };
+    // SAFETY: the smallest side, four, has three levels.
+    unsafe { descriptor.setMipmapLevelCount(Image::LEVELS) };
+    descriptor.setStorageMode(MTLStorageMode::Shared);
 }
 
 fn describe_target(descriptor: &MTLTextureDescriptor, size: usize) {

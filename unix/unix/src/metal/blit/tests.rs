@@ -13,9 +13,8 @@ use super::*;
 /// the game first.
 #[test]
 fn blit_quad_msl_compiles_under_metal() {
-    use objc2_metal::MTLCreateSystemDefaultDevice;
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil — skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let source = NSString::from_str(BLIT_MSL);

@@ -38,10 +38,16 @@ use std::{
 };
 
 // A file directly under `examples/` would be built as an example of its own.
+#[macro_use]
+#[path = "../src/dxso/test_device.rs"]
+mod test_device;
+
 #[path = "air_parity/build.rs"]
 mod build;
 #[path = "air_parity/corpus.rs"]
 mod corpus;
+#[path = "../src/dxso/air/tests/differences.rs"]
+mod differences;
 #[path = "air_parity/emit.rs"]
 mod emit;
 #[path = "emit_corpus/fixed.rs"]

@@ -1,7 +1,7 @@
 //! What the instructions of a random shader read and write.
 
 use super::{
-    super::super::program::{AL, Dst, Reg, Src, a, c, r, v},
+    super::super::program::{Dst, Reg, Src, a, c, r, v},
     CONSTANTS, DERIVED, PLAIN_SWIZZLES, Ports, Profile, RELATIVE, SIGNED, TEMPS, Writer,
 };
 
@@ -16,27 +16,23 @@ impl Writer<'_> {
                 ports.derived |= DERIVED.contains(&index);
                 r(index).read()
             }
-            5 if self.is_counted && self.one_in(2) => AL.read(),
             5..9 => {
-                let most = if self.profile.is_vertex() || self.profile.is_model_3() {
-                    1
-                } else {
-                    2
-                };
-                if ports.constants.len() == most || ports.relative {
-                    if ports.constants.is_empty() {
-                        return r(self.index(4)).read();
-                    }
-                    return c(self.pick(&ports.constants)).read();
+                // Before model 3 two operands may name the one constant.
+                let is_full = ports.constants.len() == 2 && !self.profile.is_model_3();
+                if ports.relative || is_full {
+                    return r(self.index(4)).read();
                 }
-                let is_relative = has_address && ports.constants.is_empty() && self.one_in(3);
-                if is_relative {
+                if let Some(&index) = ports.constants.first() {
+                    ports.constants.push(index);
+                    return c(index).read();
+                }
+                if has_address && self.one_in(3) {
                     ports.relative = true;
                     let base = u32::try_from(RELATIVE + self.random.below(12)).expect("a constant");
                     return if self.profile == Profile::Vs1 {
                         c(base).relative_in_model_1()
                     } else if self.is_counted && self.one_in(2) {
-                        c(base).relative(AL, 0)
+                        c(base).counted()
                     } else {
                         let lane = self.index(4);
                         c(base).relative(a(0), lane)
@@ -58,7 +54,11 @@ impl Writer<'_> {
                 {
                     // The counter ends below the eight inputs.
                     ports.inputs.push(0);
-                    return v(0).relative(AL, 0);
+                    ports.relative_input = true;
+                    return v(0).counted();
+                }
+                if ports.relative_input {
+                    return r(self.index(4)).read();
                 }
                 let index = ports.inputs.first().copied();
                 let index = index.unwrap_or_else(|| self.index(self.inputs()));
@@ -96,27 +96,37 @@ impl Writer<'_> {
     }
 
     /// A sign, and in model 3 an absolute value.
-    pub fn modified(&mut self, source: Src) -> Src {
+    pub fn modified(&mut self, source: Src, ports: &mut Ports) -> Src {
         const ABSOLUTE: u32 = 11;
         const NEGATED_ABSOLUTE: u32 = 12;
-        match self.random.below(10) {
-            0..3 => source.negated(),
-            3 if self.profile.is_model_3() => source.modifier(ABSOLUTE),
-            4 if self.profile.is_model_3() => source.modifier(NEGATED_ABSOLUTE),
-            _ => source,
+        let (is_negated, mut is_absolute) = match self.random.below(10) {
+            0..3 => (true, false),
+            3 => (false, true),
+            4 => (true, true),
+            _ => (false, false),
+        };
+        is_absolute &= self.profile.is_model_3();
+        if source.is_constant() {
+            is_absolute = *ports.absolute.get_or_insert(is_absolute);
+        }
+        match (is_negated, is_absolute) {
+            (false, false) => source,
+            (true, false) => source.negated(),
+            (false, true) => source.modifier(ABSOLUTE),
+            (true, true) => source.modifier(NEGATED_ABSOLUTE),
         }
     }
 
     pub fn vector(&mut self, ports: &mut Ports) -> Src {
         let swizzle = self.swizzle();
         let source = self.register(ports).swizzled(swizzle);
-        self.modified(source)
+        self.modified(source, ports)
     }
 
     pub fn scalar(&mut self, ports: &mut Ports) -> Src {
         let lane = self.index(4);
         let source = self.register(ports).swizzled([lane; 4]);
-        self.modified(source)
+        self.modified(source, ports)
     }
 
     /// A temporary to write, one of the derived ones if an operand is.

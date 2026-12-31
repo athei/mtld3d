@@ -25,11 +25,10 @@ use objc2::{
 };
 use objc2_metal::{
     MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLCompareFunction, MTLCreateSystemDefaultDevice, MTLDepthStencilDescriptor,
-    MTLDevice, MTLFunction, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
-    MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineState,
-    MTLResourceOptions, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
-    MTLTextureUsage,
+    MTLCommandQueue, MTLCompareFunction, MTLDepthStencilDescriptor, MTLDevice, MTLFunction,
+    MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
+    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineState, MTLResourceOptions,
+    MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
 use super::*;
@@ -234,7 +233,7 @@ impl Drop for Gpu {
 impl Gpu {
     fn new() -> Self {
         Self {
-            device: MTLCreateSystemDefaultDevice().expect("a Metal device"),
+            device: crate::metal::test_device().expect("a Metal device"),
             bodies: BodyTable::new(),
         }
     }
@@ -383,7 +382,7 @@ fn native_shader_build_resets_empty_inputs_and_retains_outputs_after_pool_drain(
             );
         }
 
-        let device = MTLCreateSystemDefaultDevice().expect("Metal device for shader lifetime test");
+        let device = crate::metal::test_device().expect("Metal device for shader lifetime test");
         // SAFETY: device owns this live Metal device until the build completes.
         let device_handle = unsafe { MetalHandle::new(Retained::as_ptr(&device) as u64) };
         // Metal shares one function between equal sources, so no other test compiles this one.

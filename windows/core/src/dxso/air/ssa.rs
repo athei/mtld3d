@@ -41,8 +41,8 @@ const GOES_BACK: u16 = 1;
 /// A mark of [`FunctionBuilder::differs_by_round`]: the value may change from round to round.
 const CHANGES: u32 = 2;
 
-/// Records [`FunctionBuilder::is_known_finite`] follows from one to the next.
-const FINITE_STEPS: u8 = 4;
+/// Records the questions about the range of a value follow from one to the next.
+const RANGE_STEPS: u8 = 4;
 
 /// Slots a new sharing table has; a power of two.
 const FIRST_SLOTS: usize = 1024;
@@ -1394,6 +1394,7 @@ impl FunctionBuilder {
     ///
     /// With a `divisor`, a lane too, it is that of the quotient. No other
     /// code shares the records, so they go away with the last use of the result.
+    /// That of a constant is zero.
     pub fn slope(
         &mut self,
         axis: Intrinsic,
@@ -1409,6 +1410,8 @@ impl FunctionBuilder {
                 FloatOp::Div as u16,
                 [value.0, divisor.0, NONE, NONE],
             ));
+        } else if let Some(slope) = self.fold_call(axis, &[value]) {
+            return self.f32(slope);
         }
         self.push(Inst::with(
             Op::Call,
@@ -1561,7 +1564,7 @@ impl FunctionBuilder {
     /// `false` where that takes more than a few steps to see.
     #[must_use]
     pub fn is_known_finite(&self, value: Value) -> bool {
-        self.is_finite_within(value, FINITE_STEPS)
+        self.is_finite_within(value, RANGE_STEPS)
     }
 
     fn is_finite_within(&self, value: Value, steps: u8) -> bool {
@@ -1581,6 +1584,35 @@ impl FunctionBuilder {
                     || is(Intrinsic::FloatFromUint)
                     || (is(Intrinsic::Abs) && is_finite(inst.args[0]))
             }
+            _ => false,
+        }
+    }
+
+    /// `value` limited to the range from zero to one, itself where it cannot leave that.
+    pub fn saturate(&mut self, value: Value) -> Value {
+        if self.is_saturated_within(value, RANGE_STEPS) {
+            value
+        } else {
+            self.call(Intrinsic::Saturate, &[value])
+        }
+    }
+
+    /// Whether a `float` is from zero to one for every input, as far as `steps` records show.
+    fn is_saturated_within(&self, value: Value, steps: u8) -> bool {
+        let Some(steps) = steps.checked_sub(1) else {
+            return false;
+        };
+        let inst = &self.insts[value.0 as usize];
+        let is_saturated = |value| self.is_saturated_within(Value(value), steps);
+        match inst.op {
+            Op::Constant => self
+                .float(value)
+                .is_some_and(|value| (0.0..=1.0).contains(&value)),
+            Op::Select => is_saturated(inst.args[1]) && is_saturated(inst.args[2]),
+            Op::FloatBinary if inst.aux == FloatOp::Mul as u16 => {
+                is_saturated(inst.args[0]) && is_saturated(inst.args[1])
+            }
+            Op::Call => inst.aux == u16::from(Intrinsic::Saturate as u8),
             _ => false,
         }
     }
@@ -1976,6 +2008,8 @@ impl FunctionBuilder {
             // Zero times anything is zero, as in `fmul`.
             Intrinsic::Fma | Intrinsic::MulAdd if a == 0.0 || b == 0.0 => Some(c),
             Intrinsic::Fma | Intrinsic::MulAdd => Some(a.mul_add(b, c)),
+            // Metal can read the number of a neighbour that never loads it.
+            Intrinsic::Dfdx | Intrinsic::Dfdy => Some(0.0),
             _ => None,
         }
     }

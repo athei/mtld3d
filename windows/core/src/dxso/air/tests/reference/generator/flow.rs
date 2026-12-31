@@ -6,7 +6,7 @@ use super::{
         LOOP, MOV, MOVA, NOP, NOT, P0, Program, REP, RET, SETP, Src, VFACE, a, boolean, c, int,
         label, r, v,
     },
-    CONSTANTS, Ports, Profile, SIGNED, SUBROUTINES, Writer,
+    CONSTANTS, Limits, Ports, Profile, SIGNED, SUBROUTINES, Writer,
 };
 
 impl Writer<'_> {
@@ -15,7 +15,7 @@ impl Writer<'_> {
         let mut ports = Ports::default();
         if self.profile == Profile::Ps3 && is_scalar && self.one_in(6) {
             // Only its sign counts.
-            return [VFACE.lane(0), c(SIGNED).lane(0)];
+            return [VFACE.read(), c(SIGNED).lane(0)];
         }
         [(); 2].map(|()| {
             if is_scalar {
@@ -35,7 +35,7 @@ impl Writer<'_> {
         let opcode = SETP | self.comparison();
         let sources = self.compared(false);
         let mask = self.mask();
-        self.maybe_predicated(opcode, P0.write(mask), &sources);
+        self.op(opcode, P0.write(mask), &sources);
     }
 
     /// Set lanes of the address to small numbers from an input or a constant.
@@ -172,6 +172,7 @@ impl Writer<'_> {
 
     pub fn call(&mut self) {
         let index = self.callable + self.random.below(SUBROUTINES - self.callable);
+        self.called |= 1 << index;
         let target = label(u32::try_from(index).expect("a label")).read();
         match self.random.below(3) {
             0 => self.bare(CALL, &[target]),
@@ -189,13 +190,20 @@ impl Writer<'_> {
     pub fn statement(&mut self) {
         let is_pixel = !self.profile.is_vertex();
         // Main code nests two loops and a subroutine one, three deep at most.
-        let most_loops = if self.callable == 0 { 2 } else { 1 };
+        // vs_2_0 has one loop deep, and no call in a subroutine.
+        let is_main = self.callable == 0;
+        let is_flat = self.profile == Profile::Vs2;
+        let most_loops = match (is_main, is_flat) {
+            (true, false) => 2,
+            (false, true) => 0,
+            _ => 1,
+        };
+        let has_flow = self.profile.has_flow() && self.limits.flow < Limits::FLOW;
+        let can_call = has_flow && self.callable < SUBROUTINES && (is_main || !is_flat);
         match self.random.below(26) {
-            0..2 if self.profile.has_flow() && self.depth < 3 => self.branch(),
-            2..4 if self.profile.has_flow() && self.loops < most_loops => self.repeat(),
-            4 if self.profile.has_flow() && self.callable < SUBROUTINES && self.depth < 3 => {
-                self.call();
-            }
+            0..2 if has_flow && self.depth < 3 => self.branch(),
+            2..4 if has_flow && self.loops < most_loops => self.repeat(),
+            4 if can_call && self.depth < 3 => self.call(),
             5..8 if is_pixel || self.profile == Profile::Vs3 => self.sample(),
             8..10 if self.profile.has_predicate() => self.set_predicate(),
             10..12 if !is_pixel => self.set_address(),
@@ -204,7 +212,8 @@ impl Writer<'_> {
             13 if is_pixel && self.can_kill && (self.depth > 0 || !self.profile.has_flow()) => {
                 self.kill();
             }
-            _ => self.compute(),
+            _ if self.has_slots() => self.compute(),
+            _ => {}
         }
     }
 
@@ -217,10 +226,13 @@ impl Writer<'_> {
         }
     }
 
-    /// The subroutines, each a label, some statements and a return.
+    /// The subroutines a call names, each a label, some statements and a return.
     pub fn subroutines(&mut self) -> Program {
         let mut all = self.profile.header();
         for index in 0..SUBROUTINES {
+            if self.called & (1 << index) == 0 {
+                continue;
+            }
             let main = std::mem::replace(&mut self.program, self.profile.header());
             self.callable = index + 1;
             self.bare(

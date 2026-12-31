@@ -1,7 +1,7 @@
 //! The random instructions that compute.
 
 use super::{
-    super::super::program::{CMP, FRC, MAX, MIN, MOV, POW, SGE, SINCOS, SLT, Src, c, r},
+    super::super::program::{CMP, FRC, LRP, MAX, MIN, MOV, POW, SGE, SINCOS, SLT, Src, c, r},
     COMPUTING, CONSTANTS, DERIVED, Form, INFINITE, Ports, Profile, SERIES, Writer,
 };
 
@@ -22,6 +22,12 @@ impl Writer<'_> {
                     sources[0] = c(INFINITE).lane(lane);
                 }
                 let target = self.target(&ports);
+                // The destination of `lrp` is neither the first nor the last operand.
+                let target = if opcode == LRP {
+                    Self::free(target, &[sources[0], sources[2]])
+                } else {
+                    target
+                };
                 let mask = if opcode == FRC && self.profile == Profile::Vs1 {
                     // vs_1_1 has the fraction of the first two lanes only.
                     self.pick(&[0b0010, 0b0011])
@@ -70,7 +76,7 @@ impl Writer<'_> {
             }
             Form::Cross => {
                 let sources = [(); 2].map(|()| self.register(&mut ports));
-                let sources = sources.map(|source| self.modified(source));
+                let sources = sources.map(|source| self.modified(source, &mut ports));
                 let target = self.target(&ports);
                 let target = Self::free(target, &sources);
                 let mask = 1 + self.index(7);
@@ -90,11 +96,14 @@ impl Writer<'_> {
                 let source = self.vector(&mut ports);
                 let mask = self.mask();
                 let target = self.index(4);
-                // The last two operands are scratch registers, undefined afterwards.
-                let [x, y, _] = DERIVED.map(r);
-                let sources = [source, x.read(), y.read()];
+                // The last two operands are scratch registers, undefined afterwards,
+                // and none of them is the first.
+                let mut scratch = DERIVED.to_vec();
+                scratch.retain(|&index| !source.reads(r(index)));
+                scratch.truncate(2);
+                let sources = [source, r(scratch[0]).read(), r(scratch[1]).read()];
                 self.maybe_predicated(opcode, r(target).write(mask), &sources);
-                self.start_registers(&DERIVED[..2]);
+                self.start_registers(&scratch);
             }
         }
     }

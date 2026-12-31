@@ -556,6 +556,18 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   opaque black, where D3D9 answers the create with an out-of-memory error.
   No knob.
 - `D3DRS_MULTISAMPLEANTIALIAS = FALSE` is ignored. No knob.
+- The final colour of a `ps_1_x` shader and the result of every fixed-function
+  texture stage are limited to 0 to 1 only with `shader.language = air`. The
+  limit comes ahead of the alpha test, the fog and the sRGB encoding. The MSL
+  shaders have none for the `ps_1_x` colour, and none for a stage that selects,
+  multiplies or blends, which shows with a texture of a float format. No knob
+  beyond that key.
+- `D3DTOP_BUMPENVMAPLUMINANCE` scales the colour of the next stage's texel and
+  leaves its alpha only with `shader.language = air`. The MSL shaders scale
+  the alpha too. No knob beyond that key.
+- `logp` of `vs_1_1` gives the exponent, the mantissa, the logarithm and one
+  only with `shader.language = air`. The MSL shaders put the logarithm in every
+  lane, as later models do. No knob beyond that key.
 - A `D3DSAMP_BORDERCOLOR` other than transparent black, opaque black or
   opaque white reads as opaque black under `D3DTADDRESS_BORDER`; D3D9
   returns the colour the game set. No knob.
@@ -600,9 +612,11 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - A sample or a derivative that only some pixels of a quad run can use a wrong
   level or slope, because Metal leaves derivatives undefined there. With
   `shader.language = air`, `dsx`, `dsy` and unbiased 2D samples of an input
-  are exact; samples with a bias, of a cube or a volume, or at a computed
-  coordinate are not. To take those ahead of the branch would cost what the
-  branch saves.
+  are exact, except of `vPos` in a target scaled by `render.scale` and of the
+  depth in its last lanes. Samples with a bias, be it the instruction's or
+  the sampler's `D3DSAMP_MIPMAPLODBIAS`, of a cube or a volume, or at a
+  computed coordinate are not. To take those ahead of the branch would cost
+  what the branch saves.
 - A draw whose shader library or render pipeline is still building is left
   out of its frame when everything it depends on is rebuilt every frame
   (targets, the back buffer included, and depth or stencil planes cleared
@@ -617,8 +631,8 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   Building inline stalls the frame for the length of a Metal compile.
   `shader.asyncCompile`, on by default.
 - The fixed-function specular add clamps its sum to [0, 1] before fog
-  blends it, where both reference implementations fog the unclamped sum. No
-  knob.
+  blends it, as Microsoft's WARP and reference rasterizer draw it, where
+  both reference implementations fog the unclamped sum. No knob.
 - An extended device copies a create's user memory into the level once:
   `LockRect` then maps the layer's own copy at a 4-byte-aligned pitch, not
   the application's memory at its packed pitch, and a later write to either

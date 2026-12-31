@@ -7,10 +7,10 @@ use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLBlitOption, MTLBuffer, MTLClearColor, MTLCommandBuffer,
-    MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice,
-    MTLDevice, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLRenderPassDescriptor, MTLResource,
-    MTLResourceOptions, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
-    MTLTextureType, MTLTextureUsage,
+    MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLDevice, MTLLoadAction,
+    MTLOrigin, MTLPixelFormat, MTLRenderPassDescriptor, MTLResource, MTLResourceOptions, MTLSize,
+    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
+    MTLTextureUsage,
 };
 
 use super::{
@@ -67,7 +67,7 @@ fn batch_creation_keeps_views_and_ordered_clears_after_pool_drain() {
     use objc2::rc::autoreleasepool;
 
     autoreleasepool(|_| {
-        let device = MTLCreateSystemDefaultDevice().expect("Metal device for texture batch");
+        let device = crate::metal::test_device().expect("Metal device for texture batch");
         let queue = device.newCommandQueue().expect("texture batch queue");
         // SAFETY: queue stays retained through creation and all ordered readbacks.
         let queue_handle = unsafe { MetalHandle::new(Retained::as_ptr(&queue) as u64) };
@@ -167,7 +167,7 @@ fn creation_clear_zeroes_every_depth_face_and_mip() {
 
     use crate::metal::handle::IntoRetained;
 
-    let device = MTLCreateSystemDefaultDevice().expect("a Metal device for the depth clear test");
+    let device = crate::metal::test_device().expect("a Metal device for the depth clear test");
     let queue = device.newCommandQueue().expect("a depth clear queue");
     // SAFETY: the retained queue stays alive until all clears and reads finish.
     let queue_handle =
@@ -355,7 +355,7 @@ fn only_uncompressed_colour_formats_are_resolvable() {
 
 /// Clear to a visible colour, then zero, without relying on allocation contents.
 fn check_color_clears(texture_type: MTLTextureType, levels: usize, slices: usize) {
-    let device = MTLCreateSystemDefaultDevice().expect("a Metal device for the clear test");
+    let device = crate::metal::test_device().expect("a Metal device for the clear test");
     let queue = device.newCommandQueue().expect("a clear-test queue");
     queue.setLabel(Some(&NSString::from_str("mtld3d-test-clear-queue")));
     let texture = test_texture(&device, texture_type, levels);
@@ -481,7 +481,7 @@ fn read_first_pixel(
 #[test]
 fn texture_roles_transfer_only_one_retain_for_each_native_object() {
     use objc2::runtime::NSObjectProtocol;
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
+    let Some(device) = crate::metal::test_device() else {
         return;
     };
     let desc = MTLTextureDescriptor::new();
@@ -510,7 +510,7 @@ fn render_target_views_preserve_usage_shape_and_role_swizzles() {
     };
 
     use crate::metal::handle::IntoRetained;
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
+    let Some(device) = crate::metal::test_device() else {
         return;
     };
     for cube in [false, true] {
@@ -578,7 +578,7 @@ fn render_target_views_preserve_usage_shape_and_role_swizzles() {
 #[test]
 fn required_view_failure_drops_every_temporary_owner_before_minting() {
     use objc2::runtime::NSObjectProtocol;
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
+    let Some(device) = crate::metal::test_device() else {
         return;
     };
     let desc = MTLTextureDescriptor::new();
@@ -613,7 +613,7 @@ fn required_view_failure_drops_every_temporary_owner_before_minting() {
 #[test]
 fn optional_srgb_refusal_keeps_the_required_linear_view() {
     use objc2::runtime::NSObjectProtocol;
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
+    let Some(device) = crate::metal::test_device() else {
         return;
     };
     let desc = MTLTextureDescriptor::new();
@@ -643,7 +643,7 @@ fn optional_srgb_refusal_keeps_the_required_linear_view() {
 
 #[test]
 fn identity_roles_do_not_create_sampling_views() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
+    let Some(device) = crate::metal::test_device() else {
         return;
     };
     let desc = MTLTextureDescriptor::new();

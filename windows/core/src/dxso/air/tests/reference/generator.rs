@@ -3,7 +3,8 @@
 //! The same seed gives the same shader on every run. Every register is
 //! written before it is read, an instruction reads as few constants and
 //! inputs as its model allows, and flow control nests no deeper than D3D9
-//! permits. Relative indices stay inside the file.
+//! permits. Relative indices stay inside the file. Every constant has one
+//! definition at most, and a label is there only for a call.
 //!
 //! One kind of shader is left out: a texture coordinate made from a
 //! derivative. The derivative of a constant is zero, but a sample there
@@ -18,8 +19,8 @@ use super::super::{
         ABS, ADD, BREAK, BREAKC, BREAKP, CALL, CALLNZ, CMP, CRS, DP2ADD, DP3, DP4, DST, DSX, DSY,
         Dst, ELSE, ENDIF, ENDLOOP, ENDREP, EXP, EXPP, FRC, IF, IFC, LABEL, LIT, LOG, LOGP, LOOP,
         LRP, M3X2, M3X3, M3X4, M4X3, M4X4, MAD, MAX, MIN, MOV, MOVA, MUL, NOP, NOT, NRM, P0, POW,
-        Program, RCP, REP, RET, RSQ, SETP, SGE, SGN, SINCOS, SLT, SUB, Src, TEXKILL, TEXLD, TEXLDD,
-        TEXLDL, a, v,
+        Program, RCP, REP, RET, RSQ, SETP, SGE, SGN, SINCOS, SLT, Src, TEXKILL, TEXLD, TEXLDD,
+        TEXLDL, a, r, v,
     },
     scene::{Inputs, Random},
 };
@@ -98,10 +99,11 @@ enum Stage {
 }
 
 /// The opcodes that compute.
-const COMPUTING: [(u32, Form, Stage); 34] = [
+///
+/// `sub` is not among them: the validator takes it in `ps_1_x` alone.
+const COMPUTING: [(u32, Form, Stage); 33] = [
     (MOV, Form::Lanes(1), Stage::Both),
     (ADD, Form::Lanes(2), Stage::Both),
-    (SUB, Form::Lanes(2), Stage::Both),
     (MUL, Form::Lanes(2), Stage::Both),
     (MAD, Form::Lanes(3), Stage::Both),
     (LRP, Form::Lanes(3), Stage::Both),
@@ -243,8 +245,12 @@ struct Ports {
     inputs: Vec<u32>,
     /// Whether an operand is relative, which takes the port of the constants.
     relative: bool,
+    /// Whether an input is relative, which allows no other input.
+    relative_input: bool,
     /// Whether an operand is one of [`DERIVED`].
     derived: bool,
+    /// Whether the constant is read without its sign, which holds for each read of it.
+    absolute: Option<bool>,
 }
 
 struct Writer<'a> {
@@ -260,8 +266,65 @@ struct Writer<'a> {
     is_uniform: bool,
     /// The subroutines a call may name start here.
     callable: usize,
+    /// The subroutines a call names, one bit each.
+    called: u32,
     /// Whether the shader may still end pixels.
     can_kill: bool,
+    limits: Limits,
+}
+
+/// What the smaller profiles have only so much of.
+#[derive(Default)]
+struct Limits {
+    /// Static branches, loops and calls so far.
+    flow: usize,
+    /// Slots of the arithmetic so far.
+    slots: usize,
+    /// How many samples in a row the number of each temporary depends on.
+    samples: [usize; TEMPS],
+}
+
+impl Limits {
+    /// Of `vs_2_0`, the smallest of all profiles with flow, less one for an `else`.
+    const FLOW: usize = 15;
+    /// Of `ps_2_0`, less the longest instruction and the outputs.
+    const SLOTS: usize = 44;
+    /// Of `ps_2_0`.
+    const SAMPLES: usize = 3;
+
+    /// The slots of an instruction that computes.
+    const fn slots(opcode: u32) -> usize {
+        match opcode {
+            CRS | DP2ADD | LRP | M3X2 => 2,
+            M3X3 | M4X3 | NRM | POW => 3,
+            M3X4 | M4X4 => 4,
+            SINCOS => 8,
+            TEXLD | TEXKILL => 0,
+            _ => 1,
+        }
+    }
+
+    /// The samples in a row behind the operands, and behind what the destination had.
+    fn row(&self, dst: Dst, sources: &[Src]) -> usize {
+        let is_named = |index: u32| {
+            dst.writes(r(index)) || sources.iter().any(|source| source.reads(r(index)))
+        };
+        let named = (0..)
+            .zip(self.samples)
+            .filter(|&(index, _)| is_named(index));
+        named.map(|(_, row)| row).max().unwrap_or(0)
+    }
+
+    /// Note an instruction.
+    fn note(&mut self, opcode: u32, dst: Dst, sources: &[Src]) {
+        self.slots += Self::slots(opcode);
+        let row = self.row(dst, sources) + usize::from(matches!(opcode, TEXLD | TEXKILL));
+        for (index, samples) in (0..).zip(&mut self.samples) {
+            if dst.writes(r(index)) {
+                *samples = row;
+            }
+        }
+    }
 }
 
 impl Writer<'_> {
@@ -283,16 +346,41 @@ impl Writer<'_> {
     }
 
     fn op(&mut self, opcode: u32, dst: Dst, sources: &[Src]) {
+        self.limits.note(opcode & 0xFFFF, dst, sources);
         self.change(|program| program.op(opcode, dst, sources));
     }
 
+    /// Whether the profile has room for a sample or a `texkill` with these operands.
+    fn has_room_for(&self, dst: Dst, sources: &[Src]) -> bool {
+        self.profile != Profile::Ps2 || self.limits.row(dst, sources) < Limits::SAMPLES
+    }
+
+    /// Whether the profile has room for another instruction that computes.
+    fn has_slots(&self) -> bool {
+        self.profile != Profile::Ps2 || self.limits.slots < Limits::SLOTS
+    }
+
     fn bare(&mut self, opcode: u32, sources: &[Src]) {
+        self.limits.flow += usize::from(matches!(
+            opcode & 0xFFFF,
+            CALL | CALLNZ | IF | ELSE | LOOP | REP
+        ));
         self.change(|program| program.bare(opcode, sources));
     }
 
     /// Add an instruction, sometimes under the predicate.
     fn maybe_predicated(&mut self, opcode: u32, dst: Dst, sources: &[Src]) {
-        if self.profile.has_predicate() && self.one_in(5) {
+        let is_predicated = self.takes_predicate();
+        self.instruction(is_predicated, opcode, dst, sources);
+    }
+
+    /// Whether the next instruction is under the predicate.
+    fn takes_predicate(&mut self) -> bool {
+        self.profile.has_predicate() && self.one_in(5)
+    }
+
+    fn instruction(&mut self, is_predicated: bool, opcode: u32, dst: Dst, sources: &[Src]) {
+        if is_predicated {
             self.predicated(opcode, dst, sources);
         } else {
             self.op(opcode, dst, sources);
@@ -335,8 +423,7 @@ fn definitions(mut program: Program, profile: Profile, random: &mut Random) -> P
     }
     if random.below(2) == 0 {
         for index in 0..CONSTANTS {
-            // Of two definitions of a constant the last one counts.
-            for _ in 0..[0, 0, 0, 0, 0, 0, 0, 0, 1, 2][random.below(10)] {
+            if random.below(5) == 0 {
                 let row = [(); 4].map(|()| random.operand());
                 program = program.define(u32::try_from(index).expect("a constant"), row);
             }
@@ -345,11 +432,14 @@ fn definitions(mut program: Program, profile: Profile, random: &mut Random) -> P
     if profile.has_flow() {
         let counts = counts(random);
         for index in 3..6 {
-            for _ in 0..[1, 1, 1, 2][random.below(4)] {
-                program = program
-                    .define_int(index, counts[random.below(COUNTS)])
-                    .define_bool(index, random.below(2) == 0);
+            let mut count = counts[random.below(COUNTS)];
+            if profile == Profile::Ps2X {
+                // It has no counter, so the other numbers have to be zero.
+                count[1..].fill(0);
             }
+            program = program
+                .define_int(index, count)
+                .define_bool(index, random.below(2) == 0);
         }
     }
     program
@@ -360,7 +450,7 @@ const COUNTS: usize = 6;
 
 /// Counts of loops; the counter stays at the numbers of the eight inputs.
 ///
-/// A loop with a count of zero or less has no round.
+/// None is below zero: D3D9 has counts from 0 to 255.
 fn counts(random: &mut Random) -> [[i32; 4]; COUNTS] {
     let small = i32::from(random.next() % 3);
     [
@@ -369,7 +459,7 @@ fn counts(random: &mut Random) -> [[i32; 4]; COUNTS] {
         [2, small, 3, 0],
         [12, 5, 0, 0],
         [3, 6, -2, 0],
-        [-1 - small, 2, 1, 0],
+        [small, 2, 1, 0],
     ]
 }
 
@@ -399,7 +489,9 @@ fn writer(profile: Profile, random: &mut Random) -> Writer<'_> {
         depth: 0,
         is_uniform: true,
         callable: 0,
+        called: 0,
         can_kill: true,
+        limits: Limits::default(),
     }
 }
 

@@ -344,6 +344,7 @@ fn stage(random: &mut Random, is_sprite: bool) -> Stage {
         at @ 0..6 => PLAIN[at],
         6 if !is_sprite => Texture::Volume,
         7 | 8 if !is_sprite => Texture::Cube,
+        9 | 10 => Texture::Signed,
         _ => Texture::Flat,
     });
     let mut color = operation(random, true, texture.is_some());

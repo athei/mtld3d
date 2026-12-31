@@ -20,7 +20,7 @@ use mtld3d_types::{
 
 use super::{
     super::{
-        super::metal::Image,
+        super::image::Image,
         epilogue::{encoded, fog_at, fogged, passes},
         number::{Number, Row, Truth, ZERO_ROW, dot, each, row, xyz},
         textures::{Level, Reading, Slot},
@@ -40,6 +40,8 @@ pub struct Operation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Texture {
     Flat,
+    /// As [`Self::Flat`], with numbers from minus two to two.
+    Signed,
     Cube,
     Volume,
     /// A depth texture that compares the third coordinate with its texel.
@@ -58,6 +60,7 @@ impl Texture {
     pub const fn image(self) -> Image {
         match self {
             Self::Flat | Self::Four { .. } => Image::Varied,
+            Self::Signed => Image::Signed,
             Self::Cube => Image::Cube,
             Self::Volume => Image::Volume,
             Self::Shadow | Self::Depth { .. } => Image::Depth,
@@ -69,7 +72,7 @@ impl Texture {
         let slot = Slot {
             image: self.image(),
             reading: match self {
-                Self::Flat | Self::Cube | Self::Volume => Reading::Color,
+                Self::Flat | Self::Signed | Self::Cube | Self::Volume => Reading::Color,
                 Self::Shadow => Reading::Compare,
                 Self::Depth { is_red: false } => Reading::Depth,
                 Self::Depth { is_red: true } => Reading::RedDepth,
@@ -252,7 +255,9 @@ fn combine(stage: &Stage, registers: &mut Registers) {
         D3DTOP_DISABLE => own[3],
         _ => operate(&stage.alpha, registers)[3],
     };
-    let result = [color[0], color[1], color[2], alpha];
+    // The text only recommends to limit what a stage hands on. Both of
+    // Microsoft's devices do it for every operation, but not for a texel that is read.
+    let result = [color[0], color[1], color[2], alpha].map(Number::saturate);
     if stage.flags.contains(StageFlags::TEMPORARY) {
         registers.temporary = result;
     } else {
@@ -293,7 +298,7 @@ fn argument(argument: u32, registers: &Registers) -> Row {
     value
 }
 
-/// The result of an operation in every lane.
+/// The result of an operation in every lane, before its limit.
 fn operate(operation: &Operation, registers: &Registers) -> Row {
     // With a texture missing the stage keeps what it had.
     if names_missing(operation, registers) {
@@ -303,20 +308,16 @@ fn operate(operation: &Operation, registers: &Registers) -> Row {
     let texel = registers.texel.unwrap_or(ZERO_ROW);
     let [half, one, two, four] = [0.5, 1.0, 2.0, 4.0].map(Number::exact);
     let alpha = first[3];
-    let limited = |lane: fn(Number, Number) -> Number, factor: Number| {
-        each(first, second, |a, b| (lane(a, b) * factor).saturate())
-    };
+    let lanes = |lane: &dyn Fn(Number, Number) -> Number| each(first, second, lane);
     let mixed = |weight: Number| each(first, second, |a, b| blend(a, b, weight));
-    let lanes =
-        |lane: &dyn Fn(Number, Number) -> Number| each(first, second, |a, b| lane(a, b).saturate());
     match operation.op {
         D3DTOP_SELECTARG1 => first,
         D3DTOP_SELECTARG2 => second,
-        D3DTOP_MODULATE => each(first, second, |a, b| a * b),
-        D3DTOP_MODULATE2X => limited(|a, b| a * b, two),
-        D3DTOP_MODULATE4X => limited(|a, b| a * b, four),
-        D3DTOP_ADD => limited(|a, b| a + b, one),
-        D3DTOP_SUBTRACT => limited(|a, b| a - b, one),
+        D3DTOP_MODULATE => lanes(&|a, b| a * b),
+        D3DTOP_MODULATE2X => lanes(&|a, b| a * b * two),
+        D3DTOP_MODULATE4X => lanes(&|a, b| a * b * four),
+        D3DTOP_ADD => lanes(&|a, b| a + b),
+        D3DTOP_SUBTRACT => lanes(&|a, b| a - b),
         D3DTOP_ADDSIGNED => lanes(&|a, b| a + b - half),
         D3DTOP_ADDSIGNED2X => lanes(&|a, b| (a + b - half) * two),
         D3DTOP_ADDSMOOTH => lanes(&|a, b| a + b * (one - a)),
@@ -331,11 +332,9 @@ fn operate(operation: &Operation, registers: &Registers) -> Row {
         D3DTOP_MODULATEINVCOLOR_ADDALPHA => lanes(&|a, b| (one - a) * b + alpha),
         D3DTOP_DOTPRODUCT3 => {
             let [first, second] = [first, second].map(|color| xyz(color).map(|lane| lane - half));
-            [(dot(first, second) * four).saturate(); 4]
+            [dot(first, second) * four; 4]
         }
-        D3DTOP_MULTIPLYADD => {
-            std::array::from_fn(|lane| (third[lane] + first[lane] * second[lane]).saturate())
-        }
+        D3DTOP_MULTIPLYADD => std::array::from_fn(|lane| third[lane] + first[lane] * second[lane]),
         D3DTOP_LERP => std::array::from_fn(|lane| blend(first[lane], second[lane], third[lane])),
         other => unreachable!("no operation {other}"),
     }
@@ -372,5 +371,7 @@ fn sample(
     }
     let [scale, offset] = bump.luminance.map(Number::from);
     let factor = (luminance * scale + offset).saturate();
-    texel.map(|lane| lane * factor)
+    // The text scales the colour. Both of Microsoft's devices leave alpha alone.
+    let [red, green, blue, alpha] = texel;
+    [red * factor, green * factor, blue * factor, alpha]
 }

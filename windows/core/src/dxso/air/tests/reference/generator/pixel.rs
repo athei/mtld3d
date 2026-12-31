@@ -91,10 +91,12 @@ pub fn pixel(profile: Profile, seed: u64) -> PixelShader {
         if writes_depth {
             writer.op(MOV, r(3).all().saturate(), &[r(3).read()]);
             let lane = writer.index(4);
-            writer.op(MOV, ODEPTH.write(1), &[r(3).lane(lane)]);
-            if profile == Profile::Ps3 {
-                let lane = writer.index(4);
-                writer.maybe_predicated(MOV, ODEPTH.write(1), &[r(3).lane(lane)]);
+            writer.op(MOV, ODEPTH.all(), &[r(3).lane(lane)]);
+            if profile == Profile::Ps3 && writer.one_in(2) {
+                // One lane of the predicate decides about the one of the depth.
+                let predicate = writer.lane_of_predicate();
+                let source = r(3).lane(writer.index(4));
+                writer.change(|program| program.op_if(predicate, MOV, ODEPTH.all(), &[source]));
             }
         }
     });

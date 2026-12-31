@@ -6,7 +6,7 @@
 use super::super::{
     Emitter,
     tests::{
-        metal::Image,
+        image::Image,
         scene::{self, Inputs, Vertex, VertexShader, is_close},
     },
 };

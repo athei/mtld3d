@@ -201,13 +201,12 @@ fn warmed(
     emit: impl Fn(&mut ShaderEmitter, &CacheEntry) -> Emission + Sync,
 ) -> Warmed {
     use objc2::rc::Retained;
-    use objc2_metal::MTLCreateSystemDefaultDevice;
 
     let mut file = Vec::new();
     shader_cache::write_header(&mut file);
     shader_cache::write_bundle(&mut file, shaders, pipelines);
     let records = shader_cache::read_records(&file);
-    let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
+    let device = crate::metal::test_device().expect("a Metal device");
     // SAFETY: `device` stays retained until the pre-warm returned.
     let handle = unsafe { MetalHandle::new(Retained::as_ptr(&device) as u64) };
     warm(handle, &records, &AtomicBool::new(false), language, emit)
@@ -294,7 +293,6 @@ fn records_of_one_body_share_its_library() {
 /// then the number of pipelines.
 fn prewarmed(language: ShaderLanguage) -> (Vec<(u64, String)>, usize) {
     use objc2::rc::Retained;
-    use objc2_metal::MTLCreateSystemDefaultDevice;
 
     let name = format!("mtld3d-prewarm-{}-{language:?}", std::process::id());
     let dir = std::env::temp_dir().join(name);
@@ -302,7 +300,7 @@ fn prewarmed(language: ShaderLanguage) -> (Vec<(u64, String)>, usize) {
     let path = dir.join("mtld3d_shaders.bin");
     std::fs::write(&path, STORED_FILE).expect("the cache file");
     append_pair(&path).expect("the pair is added");
-    let device = MTLCreateSystemDefaultDevice().expect("a Metal device");
+    let device = crate::metal::test_device().expect("a Metal device");
     // SAFETY: `device` stays retained until the pre-warm and its cleanup returned.
     let handle = unsafe { MetalHandle::new(Retained::as_ptr(&device) as u64) };
     let warm = run(handle, &AtomicBool::new(false), true, language, Some(path));

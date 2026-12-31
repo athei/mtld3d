@@ -5,7 +5,7 @@
 //! middle between two are not judged, as D3D9 leaves both to the hardware.
 
 use super::{
-    super::metal::Image,
+    super::image::Image,
     number::{Number, Row, Truth, ZERO_ROW},
 };
 
@@ -16,7 +16,10 @@ const EDGE: f64 = 1.0 / 64.0;
 /// The part of a level around the middle between two in which an explicit choice is open.
 const NAMED_MIDDLE: f64 = 1.0 / 64.0;
 /// The same for a level the hardware makes of derivatives.
-const DERIVED_MIDDLE: f64 = 0.05;
+///
+/// D3D9 names no formula for the length of a gradient. An approximation of it
+/// is up to 0.054 off the exact one.
+const DERIVED_MIDDLE: f64 = 1.0 / 16.0;
 /// What the hardware may add to or take from the level of a cube.
 ///
 /// D3D9 does not say how the gradients of a direction come onto the face.
@@ -192,7 +195,7 @@ fn face(direction: Row) -> Option<(usize, [(usize, f64); 3])> {
 /// The size of a level of a texture.
 fn sizes(image: Image, level: usize) -> [usize; 3] {
     let top = match image {
-        Image::Flat | Image::Depth | Image::Varied => [8, 4, 1],
+        Image::Flat | Image::Depth | Image::Varied | Image::Signed => [8, 4, 1],
         Image::Cube => [4, 4, 1],
         Image::Volume => [8, 4, 2],
     };
@@ -351,6 +354,7 @@ impl Slot {
             Image::Flat => numbers([x, y, 7, level]),
             Image::Cube | Image::Volume => numbers([x, y, z, level]),
             Image::Varied => super::number::row(Image::varied_texel([x, y], level)),
+            Image::Signed => super::number::row(Image::signed_texel([x, y], level)),
             Image::Depth => [Number::exact(float(x + 8 * y + 32 * level) / 128.0); 4],
         }
     }

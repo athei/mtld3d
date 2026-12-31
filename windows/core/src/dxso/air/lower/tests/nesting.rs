@@ -14,7 +14,7 @@ use super::{
 };
 use crate::dxso::{
     RegKind,
-    air::tests::metal::CLEAR,
+    air::tests::image::CLEAR,
     ir::{CmpFunc, Instruction, SrcModifier, SrcOperand},
     opcode::Opcode,
 };

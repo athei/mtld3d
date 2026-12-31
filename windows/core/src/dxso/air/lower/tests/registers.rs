@@ -7,7 +7,7 @@ use super::{
     },
     *,
 };
-use crate::dxso::air::tests::{disassembly::Module, metal::CLEAR, scene::VertexShader};
+use crate::dxso::air::tests::{disassembly::Module, image::CLEAR, scene::VertexShader};
 
 /// The comparisons of `setp` as the bytecode numbers them.
 const COMPARISONS: [(u32, [f32; 4]); 6] = [

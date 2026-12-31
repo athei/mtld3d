@@ -6,7 +6,7 @@
 use super::{
     super::{
         super::{
-            ir::{Instruction, Register, SrcOperand},
+            ir::{Instruction, RegKind, Register, SrcOperand},
             opcode::Opcode,
         },
         AirError, FloatCompare, FunctionBuilder, Intrinsic, Options, Value,
@@ -74,6 +74,10 @@ impl Lowering<'_> {
             Opcode::Dsx | Opcode::Dsy if matches!(self.interface, Interface::Vertex(_)) => {
                 Err(AirError::Unsupported("a derivative in a vertex shader"))
             }
+            // In a branch, Metal reads the number of a neighbour that did not load it.
+            Opcode::Dsx | Opcode::Dsy if operand(inst, 0)?.reg.kind == RegKind::Const => {
+                Ok([self.zero; 4])
+            }
             Opcode::Dsx | Opcode::Dsy => {
                 let (axis, intrinsic) = if inst.opcode == Opcode::Dsx {
                     (0, Intrinsic::Dfdx)
@@ -114,10 +118,10 @@ impl Lowering<'_> {
                 let root = builder.call(Intrinsic::ReciprocalSqrt, &[size]);
                 unless_tiny(builder, size, RECIPROCAL_OF_ZERO, root)
             }),
+            Opcode::LogP if self.program.major < 2 => self.split_logarithm(inst, mask),
             Opcode::Log | Opcode::LogP => self.scalar(inst, |builder, x| {
                 let size = builder.call(Intrinsic::Abs, &[x]);
-                let log = builder.call(Intrinsic::Log2, &[size]);
-                unless_tiny(builder, size, -RECIPROCAL_OF_ZERO, log)
+                logarithm(builder, size)
             }),
             Opcode::ExpP if self.program.major < 2 => self.split_power(inst, mask),
             Opcode::Exp | Opcode::ExpP => {
@@ -287,6 +291,55 @@ impl Lowering<'_> {
         Ok(result)
     }
 
+    /// `logp` of model 1: the exponent, the mantissa from one to two, the logarithm and one.
+    ///
+    /// Only Microsoft's rasterizers show the four results. Of zero the
+    /// exponent is the logarithm's and the mantissa one, of an infinite number
+    /// they are 128 and one, which its bits spell.
+    fn split_logarithm(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
+        /// The largest exponent whose power has a reciprocal that is no denormal.
+        ///
+        /// Numbers twice as large are among those the correction finds.
+        const LARGEST_EXPONENT: f32 = 126.0;
+        /// The exponent of an infinite number.
+        const INFINITE_EXPONENT: f32 = 128.0;
+        let [one, two, half] = [1.0, 2.0, 0.5].map(|value| self.builder.f32(value));
+        let mut result = [self.zero, self.zero, self.zero, one];
+        let [.., x] = self.read(inst, 0, 0b1000)?;
+        let builder = &mut *self.builder;
+        let size = builder.call(Intrinsic::Abs, &[x]);
+        if mask & 0b0011 != 0 {
+            let log = builder.call(Intrinsic::Log2, &[size]);
+            let whole = builder.call(Intrinsic::Floor, &[log]);
+            let largest = builder.f32(LARGEST_EXPONENT);
+            let whole = builder.call(Intrinsic::Min, &[whole, largest]);
+            let opposite = builder.fneg(whole);
+            let scale = builder.call(Intrinsic::Exp2, &[opposite]);
+            let mantissa = builder.fmul(size, scale);
+            // Next to a power of two the logarithm rounds to the other side of it.
+            let is_below = builder.fcmp(FloatCompare::Less, mantissa, one);
+            let is_above = builder.fcmp(FloatCompare::GreaterEqual, mantissa, two);
+            let [lower, higher] = [builder.fsub(whole, one), builder.fadd(whole, one)];
+            let [double, halved] = [builder.fmul(mantissa, two), builder.fmul(mantissa, half)];
+            let exponent = builder.select(is_above, higher, whole);
+            let exponent = builder.select(is_below, lower, exponent);
+            let mantissa = builder.select(is_above, halved, mantissa);
+            let mantissa = builder.select(is_below, double, mantissa);
+            builder.allow_non_finite();
+            let [infinite, highest] =
+                [f32::INFINITY, INFINITE_EXPONENT].map(|value| builder.f32(value));
+            let is_infinite = builder.fcmp(FloatCompare::Equal, size, infinite);
+            let exponent = builder.select(is_infinite, highest, exponent);
+            let mantissa = builder.select(is_infinite, one, mantissa);
+            result[0] = unless_tiny(builder, size, -RECIPROCAL_OF_ZERO, exponent);
+            result[1] = unless_tiny(builder, size, 1.0, mantissa);
+        }
+        if mask & 0b0100 != 0 {
+            result[2] = logarithm(builder, size);
+        }
+        Ok(result)
+    }
+
     /// `cnd`: up to `ps_1_3` one lane decides for all, in `ps_1_4` each for itself.
     ///
     /// The second instruction of a pair compares like any other, with the
@@ -390,6 +443,12 @@ impl Lowering<'_> {
         }
         Ok(result)
     }
+}
+
+/// The logarithm of a size to the base two, and a large negative number for zero.
+fn logarithm(builder: &mut FunctionBuilder, size: Value) -> Value {
+    let log = builder.call(Intrinsic::Log2, &[size]);
+    unless_tiny(builder, size, -RECIPROCAL_OF_ZERO, log)
 }
 
 /// `value`, or `replacement` where `size` is zero or denormal.

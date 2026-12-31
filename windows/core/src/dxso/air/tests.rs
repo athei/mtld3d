@@ -7,13 +7,16 @@ use crate::dxso::{
 };
 
 mod apple;
+pub mod differences;
 pub mod disassembly;
+pub mod image;
 pub mod metal;
 pub mod program;
 mod reader;
 pub mod reference;
 pub mod scene;
 pub mod values;
+pub mod workarounds;
 
 /// `vs_2_0`: `dcl_position v0; mov oPos, v0; mov oD0, v0`.
 const VERTEX_SHADER: [u32; 11] = [

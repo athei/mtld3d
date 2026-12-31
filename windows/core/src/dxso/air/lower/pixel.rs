@@ -131,7 +131,10 @@ pub fn lower<'a>(
     lowering.take_slopes(&usage.candidates);
     lowering.body()?;
     if is_model_one {
-        lowering.registers[TEMPS] = lowering.registers[0];
+        // The text of D3D9 has no limit here, but Microsoft's reference
+        // rasterizer and WARP both do, ahead of the alpha test and the fog.
+        let color = lowering.registers[0];
+        lowering.registers[TEMPS] = color.map(|lane| lowering.builder.saturate(lane));
     }
     let depth = usage
         .writes(RegKind::DepthOut)

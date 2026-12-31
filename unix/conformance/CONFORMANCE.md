@@ -312,6 +312,33 @@ suite observes a divergence, the cluster below carries the site-level detail
 and is named here; the rest have no conformance site and this is their only
 record. A knob, where one makes sense, is named with its default.
 
+- **The final colour of a `ps_1_x` shader has no limit in MSL.** D3D9's text
+  says nothing about the range of `r0` at the end. Both rasterizers by
+  Microsoft, WARP and the reference one, limit all four lanes to 0 to 1 ahead
+  of the alpha test, the fog and the blend; for a NaN, WARP draws 0 and the
+  reference one the NaN. The AIR shaders do the same and draw 0. The MSL
+  shaders keep their output, so the two differ on purpose. Wine, Mesa's nine
+  and DXVK's shader converter (dxbc-spirv, `emitColorStore` in
+  `sm3_io_map.cpp`) write `r0` without a limit. `shader.language` picks the
+  form.
+- **A texture stage that selects, multiplies or blends has no limit in MSL.**
+  WARP and the reference rasterizer limit the result of every fixed-function
+  stage to 0 to 1, colour and alpha, and leave the texel itself as it is: a
+  texel of 3 selected by one stage and less 1 in the next gives 0, and -2 times
+  -2 gives 1. The AIR shaders do the same. The MSL shaders limit the operations
+  that add, subtract or scale and pass a texel outside the range through the
+  others.
+- **`D3DTOP_BUMPENVMAPLUMINANCE` scales the alpha in MSL.** WARP and the
+  reference rasterizer multiply only red, green and blue of the next stage's
+  texel by the luminance, which is limited to 0 to 1, and so do the AIR
+  shaders. `texbeml` of `ps_1_x` is another rule: the AIR shaders scale all
+  four lanes without a limit, as D3D9 documents, and the MSL shaders limit the
+  luminance and leave the alpha.
+- **`logp` of `vs_1_1` has one result in MSL.** WARP and the reference
+  rasterizer give the exponent in x, the mantissa from 1 to 2 in y, the
+  logarithm in z and 1 in w, and so do the AIR shaders. The MSL shaders give
+  the logarithm in every lane, which is what `vs_2_0` and later do on all of
+  them.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such

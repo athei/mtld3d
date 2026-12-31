@@ -3,7 +3,8 @@ name: probe-metal
 # Manual only: what a hosted macOS runner exposes to Metal. The OS, the device
 # and the capability bits mtld3d reads, then a clear pass, the texture-view and
 # depth probes, the pinned Wine booting a prefix, and one row per fault the
-# layer and the e2e suite work around on a paravirtual device, each printing a
+# layer and the e2e suite work around on a paravirtual device and per fault of
+# Metal the AIR shader emitter works around on any, each printing a
 # `VERDICT <row>: fixed` or `VERDICT <row>: FAULT` line. The e2e and conformance
 # legs of ci.yml run on the one image their `runs-on` names; run this on an
 # image before moving them to it, since an image without a Metal device cannot
@@ -25,8 +26,8 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # The paravirtual rows compile eight programs, churn textures for up to a
     # minute and a half, give each device-creation row up to 150 s and run the
-    # buffer load 60 times.
-    timeout-minutes: 40
+    # buffer load 60 times. The shader rows build the unit tests.
+    timeout-minutes: 50
     steps:
       # For the Wine pin, which lives in the Makefile alone.
       - uses: actions/checkout@v7
@@ -1167,3 +1168,13 @@ jobs:
             echo "VERDICT two processes with many buffers: FAULT ($failed processes failed: $(sort "$RUNNER_TEMP/load.err" | uniq -c | tr '\n' ';'))"
           fi
           exit 0
+      # The faults of windows/core/src/dxso/air/tests/workarounds.rs, whose
+      # table names each and the shader that meets it. They are Apple's shader
+      # compiler's, so they belong to the macOS of the image. The toolchain is
+      # the one ci.yml pins.
+      - name: "Shader compiler: faults the AIR emitter works around"
+        run: |
+          set +e
+          pin() { sed -n -e "s/^  $1: *//p" .github/workflows/ci.yml; }
+          make setup-rust setup-nextest RUST_STABLE="$(pin RUST_STABLE)" NEXTEST_VERSION="$(pin NEXTEST_VERSION)"
+          make test-unit-faults RUST_STABLE="$(pin RUST_STABLE)" || echo "VERDICT shader compiler: FAULT (the rows ended with exit $?)"

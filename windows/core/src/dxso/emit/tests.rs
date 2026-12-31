@@ -2234,11 +2234,9 @@ fn fog_msl_compiles_under_metal() {
 /// Skips if no Metal device is available (headless / no-GPU test runner).
 fn metal_compile_or_fail(msl: &str) {
     use objc2_foundation::NSString;
-    use objc2_metal::{
-        MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDevice, MTLLanguageVersion, MTLMathMode,
-    };
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil — skipping Metal-compile check");
+    use objc2_metal::{MTLCompileOptions, MTLDevice, MTLLanguageVersion, MTLMathMode};
+    let Some(device) = test_device!() else {
+        eprintln!("no Metal device, skipping Metal-compile check");
         return;
     };
     let options = MTLCompileOptions::new();

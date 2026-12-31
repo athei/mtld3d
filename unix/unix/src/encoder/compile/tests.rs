@@ -211,12 +211,11 @@ fn with_encoder(contents: BackbufferContents, body: impl FnOnce(&mut FrameEncode
         clock_calibration::ClockCalibration, mtl::PixelFormat, record_handle::DeviceRecordHandle,
     };
     use objc2::rc::Retained;
-    use objc2_metal::MTLCreateSystemDefaultDevice;
 
     use crate::encoder_service::EncoderContext;
 
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let coherent = AtomicU64::new(0);

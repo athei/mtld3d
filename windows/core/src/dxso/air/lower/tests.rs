@@ -7,7 +7,8 @@
 use super::super::{
     AirError, Emitter, MAX_SIZE,
     tests::{
-        program::{self, Program, Src, c, oc, v},
+        image::CLEAR,
+        program::{self, MAD, Program, Src, c, oc, r, v},
         reference,
         scene::{self, Inputs, Pixels, is_close},
     },
@@ -70,6 +71,48 @@ fn agree(name: &str, program: &DxsoProgram, variant: VariantKey, inputs: &Inputs
     assert_agreement(&comparison, name);
     reference::assert_pixels(name, program, variant, inputs, &comparison.air);
     comparison.air
+}
+
+/// The pixels of an AIR shader of model 1 ahead of its last limit.
+///
+/// With `is_agreed` the twin and D3D9 have to agree with them.
+///
+/// The colour of model 1 is limited to 0 to 1 at the end, which would hide
+/// what the registers hold. One more instruction moves -8 to 8 into that
+/// range, and the pixels are moved back. Later models are drawn as they are.
+fn draw_model_one(
+    name: &str,
+    program: &Program,
+    variant: VariantKey,
+    inputs: &Inputs,
+    is_agreed: bool,
+) -> Pixels {
+    const SHARE: f32 = 1.0 / 16.0;
+    const MIDDLE: f32 = 0.5;
+    let parsed = program.parse();
+    let is_limited = parsed.major < 2;
+    let shown = if is_limited {
+        let sources = [r(0).read(), c(6).read(), c(7).read()];
+        let program = program.clone().op(MAD, r(0).all(), &sources);
+        let program = program.define(6, [SHARE; 4]).define(7, [MIDDLE; 4]);
+        program.parse()
+    } else {
+        parsed
+    };
+    let mut pixels = if is_agreed {
+        agree(name, &shown, variant, inputs)
+    } else {
+        let comparison = scene::compare_pixel(&mut Emitter::new(), &shown, variant, inputs);
+        let comparison = comparison.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        comparison.air
+    };
+    if is_limited {
+        let lanes = pixels[0].iter_mut().flatten();
+        for lane in lanes.filter(|lane| lane.to_bits() != CLEAR.to_bits()) {
+            *lane = (*lane - MIDDLE) / SHARE;
+        }
+    }
+    pixels
 }
 
 /// As [`agree`], for a vertex shader.

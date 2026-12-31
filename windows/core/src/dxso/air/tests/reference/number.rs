@@ -133,6 +133,15 @@ impl Number {
         self.value.abs() + self.error
     }
 
+    /// The number as a device may give it that keeps fifteen bits of its mantissa.
+    pub fn partial(self) -> Self {
+        if self.value.is_finite() {
+            self.widened(self.value.abs() / 32768.0)
+        } else {
+            self
+        }
+    }
+
     /// The same number with `error` more to either side.
     pub const fn widened(self, error: f64) -> Self {
         Self::new(self.value, self.error + error)
@@ -302,6 +311,15 @@ impl Number {
     pub fn floor(self) -> Option<f64> {
         let [low, high] = [self.low(), self.high()].map(f64::floor);
         (self.is_finite() && low.total_cmp(&high).is_eq()).then_some(low)
+    }
+
+    /// The exponent of a number above zero, unless rounding decides which one it is.
+    ///
+    /// Open below the smallest normal number, which a device may take for zero.
+    pub fn exponent(self) -> Option<f64> {
+        let [low, high] = [self.low(), self.high()].map(|end| end.log2().floor());
+        let is_normal = self.is_finite() && self.low() >= f32::MIN_POSITIVE.into();
+        (is_normal && low.total_cmp(&high).is_eq()).then_some(low)
     }
 
     /// Whether a result of the GPU is within the bound.

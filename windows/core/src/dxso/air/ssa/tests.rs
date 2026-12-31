@@ -5,7 +5,8 @@ use crate::dxso::{
         Emitter,
         signature::Buffer,
         tests::{
-            metal::{Bound, bytes},
+            image::bytes,
+            metal::Bound,
             values::{return_values, shade},
         },
     },
@@ -1010,6 +1011,41 @@ fn what_varies_between_pixels_is_tracked() {
     assert!(builder.varies(zero), "the next function starts without it");
 }
 
+/// A value that cannot leave the range from zero to one is not limited again.
+#[test]
+fn a_saturated_value_stays_as_it_is() {
+    let (mut builder, x, y) = builder();
+    let limited = [x, y].map(|value| builder.saturate(value));
+    assert_ne!(limited, [x, y]);
+    let half = builder.f32(0.5);
+    let two = builder.f32(2.0);
+    let condition = builder.fcmp(FloatCompare::Less, x, y);
+    let product = builder.fmul(limited[0], limited[1]);
+    let chosen = builder.select(condition, product, half);
+    for value in [limited[0], half, product, chosen] {
+        assert_eq!(builder.saturate(value), value);
+    }
+    let sum = builder.fadd(limited[0], limited[1]);
+    let twice = builder.fmul(limited[0], two);
+    let other = builder.select(condition, limited[0], x);
+    for value in [sum, twice, other] {
+        assert_ne!(builder.saturate(value), value);
+    }
+}
+
+/// The slope of a number that is the same for every pixel is zero, without Metal.
+#[test]
+fn a_constant_has_no_slope() {
+    let (mut builder, _, _) = builder();
+    let number = builder.f32(0.25);
+    let vector = builder.vector(&[number; 2]);
+    let zero = builder.f32(0.0);
+    for axis in [Intrinsic::Dfdx, Intrinsic::Dfdy] {
+        assert_eq!(builder.call(axis, &[number]), zero);
+        assert_eq!(builder.slope(axis, (vector, 1), None), zero);
+    }
+}
+
 /// The records of a slope are its own, so an unused one leaves no trace.
 #[test]
 fn a_slope_shares_no_record() {
@@ -1020,9 +1056,8 @@ fn a_slope_shares_no_record() {
     let shared = builder.call(Intrinsic::Dfdx, &[quotient]);
     assert_ne!(slope, shared);
 
-    let zero = builder.f32(0.0);
-    let vector = builder.vector(&[x, zero]);
-    for (lane, value) in [(0, x), (1, zero)] {
+    let vector = builder.vector(&[x, y]);
+    for (lane, value) in [(0, x), (1, y)] {
         let slope = builder.slope(Intrinsic::Dfdy, (vector, lane), None);
         let operand = builder.insts()[slope.0 as usize].args[0];
         assert_eq!(

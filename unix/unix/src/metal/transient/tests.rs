@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use objc2_metal::{MTLBuffer, MTLCreateSystemDefaultDevice};
+use objc2_metal::MTLBuffer;
 
 use super::*;
 
@@ -28,7 +28,7 @@ fn put(
 /// A payload lands at the offset the ring returns, in the buffer it returns.
 #[test]
 fn a_payload_is_readable_at_its_offset() {
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device");
+    let device = crate::metal::test_device().expect("Metal device");
     let (draw, upload) = (AtomicU64::new(0), AtomicU64::new(0));
     let s = stamp(2, &draw, &upload);
     let mut ring = UploadRing::default();
@@ -54,7 +54,7 @@ fn a_payload_is_readable_at_its_offset() {
 /// A full chunk is started again only once every submission that read it retired.
 #[test]
 fn a_chunk_is_not_started_again_before_its_readers_retire() {
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device");
+    let device = crate::metal::test_device().expect("Metal device");
     let (draw, upload) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut ring = UploadRing::default();
     // One payload per frame, too large for two to share a chunk.
@@ -84,7 +84,7 @@ fn a_chunk_is_not_started_again_before_its_readers_retire() {
 /// A chunk the upload command buffer read waits for the upload counter too.
 #[test]
 fn an_upload_read_holds_the_chunk_until_the_upload_counter_retires() {
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device");
+    let device = crate::metal::test_device().expect("Metal device");
     let (draw, upload) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut ring = UploadRing::default();
     let big = FIRST_CHUNK_BYTES * 5 / 8;
@@ -137,7 +137,7 @@ fn an_unstamped_use_never_retires() {
 /// Spare chunks beyond the few the next frames need go once they retired.
 #[test]
 fn retired_spares_are_trimmed() {
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device");
+    let device = crate::metal::test_device().expect("Metal device");
     let (draw, upload) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut ring = UploadRing::default();
     let big = FIRST_CHUNK_BYTES * 5 / 8;
