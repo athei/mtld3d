@@ -520,7 +520,7 @@ pub fn crashing_loop() -> Result<(), String> {
     catch_unwind(AssertUnwindSafe(build)).map_err(|_| "the pipeline does not build".to_owned())
 }
 
-/// Prints a line per row; see the top of the table.
+/// Prints a line per row and the number of them; see the top of the table.
 #[test]
 #[ignore = "its result depends on macOS and the GPU"]
 fn metal_has_its_faults() {
@@ -532,4 +532,5 @@ fn metal_has_its_faults() {
             Err(what) => println!("VERDICT {name}: FAULT ({what})"),
         }
     }
+    println!("VERDICTS {}", FAULTS.len());
 }
