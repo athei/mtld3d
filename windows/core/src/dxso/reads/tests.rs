@@ -986,8 +986,8 @@ fn no_depth_attachment_is_dropped_for_a_program_that_writes_no_depth() {
 #[test]
 fn a_projected_stage_the_program_does_not_project_is_dropped() {
     let projected = |tt_projected_mask: u8, cube_sampler_mask: u16| VariantKey {
-        cube_sampler_mask,
         tt_projected_mask,
+        cube_sampler_mask,
         ..VariantKey::DEFAULT
     };
     // SM2 and `ps_1_4` ignore the flag; SM1 `tex` reads it for its own stage only.
