@@ -3,12 +3,12 @@ use std::collections::BTreeSet;
 use super::{
     super::{
         super::program::{
-            BREAK, CALLNZ, DSX, Dst, ENDREP, GREATER, LABEL, LIT, MOV, P0, Program, REP, RET, SETP,
-            Src, TEXBEM, TEXBEML, TEXLD, TEXLDL, TEXM3X3PAD, TEXM3X3SPEC, a, c, int, label, o, oc,
-            r, s, v,
+            BREAK, CALL, CALLNZ, DST, DSX, Dst, ENDREP, GREATER, LABEL, LIT, MOV, P0, Program, REP,
+            RET, SETP, Src, TEXBEM, TEXBEML, TEXLD, TEXLDL, a, boolean, c, int, label, o, oc, r, s,
+            v,
         },
         Options,
-        arithmetic::compute,
+        arithmetic::{Rules, compute},
     },
     *,
 };
@@ -20,16 +20,12 @@ const RULES: Rules = Rules {
     options: Options::EXCEPTIONS,
 };
 
-/// The exceptions that open an instruction of a program.
-fn opening(program: &Program) -> Vec<&'static str> {
+/// The exceptions about an instruction of a program.
+fn about(program: &Program) -> Vec<&'static str> {
     let program = program.parse();
-    let rules = Rules {
-        major: program.major,
-        minor: program.minor,
-        ..RULES
-    };
     let holds = |exception: &&Exception| match exception.reach {
-        Reach::Instruction(holds) => instructions(&program).any(|next| holds(next, rules)),
+        Reach::Instruction(holds) => instructions(&program).any(holds),
+        Reach::Habit(holds) => instructions(&program).any(|next| holds(next, program.major)),
         _ => false,
     };
     TABLE
@@ -67,14 +63,16 @@ fn an_exception_opens_the_instructions_it_is_about() {
         let to: Dst = a(1).all();
         Program::pixel_1(1).op(opcode, to, &[a(0).read()])
     };
-    let reflection = Program::pixel_1(1)
-        .op(TEXM3X3PAD, a(1).all(), &[a(0).read()])
-        .op(TEXM3X3PAD, a(2).all(), &[a(0).read()])
-        .op(TEXM3X3SPEC, a(3).all(), &[a(0).read(), c(0).read()]);
+    let of_model_1 = Program::pixel_1(4).op(
+        TEXLD,
+        r(0).all(),
+        &[a(0).swizzle([0, 1, 3, 3]).modifier(10)],
+    );
     let cases = [
-        (one(LIT, &[c(0).read()]), None),
+        (one(LIT, &[c(0).read()]), Some("swizzle-of-lit-and-dst")),
+        (one(DST, &[c(0).read(), c(0).read()]), None),
         (
-            one(LIT, &[c(0).swizzle(lanes)]),
+            one(DST, &[c(0).read(), c(0).swizzle(lanes)]),
             Some("swizzle-of-lit-and-dst"),
         ),
         (one(TEXLDL, &[c(0).swizzle(lanes), s(0).read()]), None),
@@ -82,19 +80,23 @@ fn an_exception_opens_the_instructions_it_is_about() {
             one(TEXLDL, &[c(0).swizzle(turned), s(0).read()]),
             Some("last-lane-of-a-coordinate"),
         ),
+        (one(TEXLDL, &[c(0).read(), s(0).swizzle(lanes)]), None),
         (
-            one(TEXLDL, &[c(0).read(), s(0).swizzle(lanes)]),
+            one(TEXLDL, &[c(0).swizzle(turned), s(0).swizzle(lanes)]),
             Some("swizzle-of-a-vertex-sampler"),
         ),
         (coordinate(lanes), None),
         (coordinate(turned), Some("last-lane-of-a-coordinate")),
-        (texture(TEXBEM), Some("luminance-in-model-1")),
+        (of_model_1, None),
+        (texture(TEXBEM), Some("matrix-of-texbem")),
         (texture(TEXBEML), Some("luminance-in-model-1")),
-        (reflection, Some("reflection-without-length")),
     ];
     for (number, (program, expected)) in cases.iter().enumerate() {
         let expected: Vec<_> = expected.iter().copied().collect();
-        assert_eq!(opening(program), expected, "case {number}");
+        assert_eq!(about(program), expected, "case {number}");
+        let of_both = ["luminance-in-model-1", "swizzle-of-a-vertex-sampler"];
+        let is_of_warp = expected.iter().any(|name| !of_both.contains(name));
+        assert_eq!(misleads_warp(&program.parse()), is_of_warp, "case {number}");
     }
 }
 
@@ -111,6 +113,21 @@ fn an_exception_opens_the_largest_numbers_alone() {
     assert_eq!(is_open(Opcode::Log), [true; 4]);
     assert_eq!(is_open(Opcode::Pow), [true; 4]);
     assert_eq!(is_open(Opcode::Add), [false; 4]);
+    // 1e18 is a number like any other, and so is a power of or to something else than zero.
+    let of = |opcode, operands: [[f64; 4]; 2]| {
+        let rows = operands.map(|row| row.map(Number::exact));
+        let result = compute(opcode, &rows, RULES).expect("a computation");
+        result.map(Number::is_known)
+    };
+    let large = [[1e9; 4], [1e9; 4]];
+    assert_eq!(of(Opcode::Mul, large), [true; 4]);
+    for [base, exponent] in [[2.0, 3.0], [0.0, 2.0], [2.0, 0.0]] {
+        assert_eq!(of(Opcode::Pow, [[base; 4], [exponent; 4]]), [true; 4]);
+        let light = [1.0, base, 0.0, exponent];
+        assert_eq!(of(Opcode::Lit, [light; 2]), [true; 4]);
+    }
+    let light = [1.0, 0.0, 0.0, 0.0];
+    assert_eq!(of(Opcode::Lit, [light; 2]), [true, true, false, true]);
     let others = Rules {
         options: Options::empty(),
         ..RULES
@@ -122,11 +139,11 @@ fn an_exception_opens_the_largest_numbers_alone() {
 #[test]
 fn an_exception_leaves_out_the_shaders_it_is_about() {
     let inputs = Inputs::new(1);
-    let subroutine = |body: u32| {
+    let subroutine = |body: u32, call: u32, operands: &[Src]| {
         Program::pixel(3)
             .declare(DeclUsage::Texcoord, 0, v(0).all())
             .op(SETP | GREATER, P0.all(), &[v(0).read(), c(0).read()])
-            .bare(CALLNZ, &[label(0).read(), P0.lane(0)])
+            .bare(call, operands)
             .op(MOV, oc(0).all(), &[c(0).read()])
             .bare(RET, &[])
             .bare(LABEL, &[label(0).read()])
@@ -134,8 +151,16 @@ fn an_exception_leaves_out_the_shaders_it_is_about() {
             .bare(RET, &[])
     };
     let slope = Some("slope-in-a-call-by-predicate");
-    assert_eq!(not_drawn(&subroutine(DSX), &inputs), slope);
-    assert_eq!(not_drawn(&subroutine(MOV), &inputs), None);
+    let by_predicate = [label(0).read(), P0.lane(0)];
+    let by_constant = [label(0).read(), boolean(0).read()];
+    for (program, expected) in [
+        (subroutine(DSX, CALLNZ, &by_predicate), slope),
+        (subroutine(MOV, CALLNZ, &by_predicate), None),
+        (subroutine(DSX, CALLNZ, &by_constant), None),
+        (subroutine(DSX, CALL, &by_predicate[..1]), None),
+    ] {
+        assert_eq!(not_drawn(&program, &inputs), expected);
+    }
 
     let counted = |count| {
         Program::vertex(3)
@@ -148,7 +173,16 @@ fn an_exception_leaves_out_the_shaders_it_is_about() {
     assert_eq!(not_drawn(&counted(-1), &inputs), Some("loop-count"));
 
     let relative = Program::vertex(3).op(MOV, o(0).all(), &[v(0).counted()]);
-    assert_eq!(not_drawn(&relative, &inputs), Some("relative-input"));
+    assert!(crashes_warp(&relative.parse()));
+    let declared = |registers: &[u32]| {
+        let registers = registers.iter();
+        let start = registers.fold(Program::pixel(3), |program, &at| {
+            program.declare(DeclUsage::Texcoord, at, v(at).all())
+        });
+        start.op(MOV, oc(0).all(), &[v(0).counted()]).parse()
+    };
+    assert!(!crashes_warp(&declared(&[0, 1])));
+    assert!(crashes_warp(&declared(&[0, 2])));
 }
 
 #[test]

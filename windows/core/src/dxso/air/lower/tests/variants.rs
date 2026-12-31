@@ -12,6 +12,7 @@ use crate::dxso::{VariantFlags, air::tests::disassembly::Module};
 fn colored() -> Program {
     Program::pixel(2)
         .declare(DeclUsage::Position, 0, v(0).all())
+        .declare(DeclUsage::Position, 0, v(1).all())
         .op(MOV, oc(0).all(), &[v(0).read()])
 }
 
@@ -182,7 +183,9 @@ fn the_features_work_together() {
         flags: VariantFlags::SRGB_WRITE | VariantFlags::FLAT_SHADE | VariantFlags::FOG_SOURCE_W,
         ..VariantKey::default()
     };
-    let program = colored().op(ADD, oc(1).all(), &[v(1).read(), c(0).read()]);
+    let program = colored()
+        .op(ADD, r(0).all(), &[v(1).read(), c(0).read()])
+        .op(MOV, oc(1).all(), &[r(0).read()]);
     for seed in 1..8 {
         draw("all", &program, variant, &Inputs::new(seed));
     }
@@ -229,7 +232,7 @@ fn a_point_sprite_has_its_position_as_coordinates() {
             program.declare(DeclUsage::Texcoord, coordinate, v(index).all())
         })
         .op(MOV, oc(0).all(), &[v(0).read()])
-        .op(ADD, oc(1).all(), &[v(1).read(), v(2).read()])
+        .op_on_copies(4, ADD, oc(1).all(), &[v(1).read(), v(2).read()])
         .op(MOV, oc(2).all(), &[v(3).read()]);
     let variant = VariantKey {
         color_out_mask: 0b111,
@@ -244,13 +247,19 @@ fn a_point_sprite_has_its_position_as_coordinates() {
 
 #[test]
 fn the_scale_of_vpos_gives_whole_logical_pixels() {
-    let program = Program::pixel(3)
-        .declare_raster(VPOS)
-        .op(MOV, oc(0).all(), &[VPOS.read()]);
     let variant = flagged(VariantFlags::VPOS_SCALE);
-    let targets = draw("vPos", &program, variant, &Inputs::new(1));
-    let [x, y, ..] = targets[0][16 * 2 + 3];
-    assert!(is_close(x, 5.0) && is_close(y, 5.0), "{x}, {y}");
+    for (source, refusal) in [
+        (VPOS.read(), Some("vPos does not have .z or .w")),
+        (VPOS.swizzle([0, 1, 1, 1]), None),
+    ] {
+        let start = Program::pixel(3).declare_raster(VPOS);
+        let program = start.op(MOV, oc(0).all(), &[source]);
+        refused(refusal, || {
+            let targets = draw("vPos", &program, variant, &Inputs::new(1));
+            let [x, y, ..] = targets[0][16 * 2 + 3];
+            assert!(is_close(x, 5.0) && is_close(y, 5.0), "{x}, {y}");
+        });
+    }
 }
 
 #[test]

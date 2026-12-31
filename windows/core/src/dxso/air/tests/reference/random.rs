@@ -22,6 +22,7 @@
 
 use std::{
     ops::Range,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -30,11 +31,13 @@ use rustc_hash::FxHashMap;
 use super::{
     super::{
         program::Program,
-        scene::{self, Probe, VertexShader},
+        scene::{self, IS_MICROSOFT, Probe, VertexShader},
     },
     Call, Failure, Fed, Judgement, Options,
+    exceptions::crashes_warp,
     generator::{self, Profile},
     listing::list,
+    note,
     shrink::shrink,
 };
 use crate::dxso::{
@@ -176,7 +179,9 @@ fn describe_smaller(drawing: &Drawing, judgement: &Judgement) -> String {
         failures.any(|failure| failure.output == output)
     };
     let same_failure = |program: &Program| {
-        let judgement = drawing.judge(program, &mut Probes::default()).ok()?;
+        // A device can refuse the smaller shader, which ends the draw.
+        let judge = AssertUnwindSafe(|| drawing.judge(program, &mut Probes::default()));
+        let judgement = catch_unwind(judge).ok()?.ok()?;
         let failures = judgement.failures;
         if failures.iter().all(|failure| differed(&failure.output)) {
             let mut failures = failures.into_iter();
@@ -209,11 +214,17 @@ fn draw(profile: Profile, seed: u64, probes: &mut Probes) -> (u64, Drawing, Judg
             panic!("seed {seed} of {profile:?} has only shaders that leave most open");
         };
         let drawing = Drawing::new(profile, number);
-        let judgement = drawing.judge(drawing.program(), probes);
-        let judgement = judgement.unwrap_or_else(|error| {
-            let next = number + 1;
-            panic!("check(Profile::{profile:?}, {number}..{next}): {error:?}")
+        // One device alone does not say whether a difference is a habit of its own.
+        if IS_MICROSOFT && crashes_warp(&drawing.program().parse()) {
+            continue;
+        }
+        let judge = AssertUnwindSafe(|| drawing.judge(drawing.program(), probes));
+        let line = format!("check(Profile::{profile:?}, {number}..{});", number + 1);
+        let judgement = catch_unwind(judge).unwrap_or_else(|payload| {
+            eprintln!("run it alone: {line}");
+            resume_unwind(payload)
         });
+        let judgement = judgement.unwrap_or_else(|error| panic!("{line} {error:?}"));
         let is_judged = judgement.judged > 0 && judgement.says_enough();
         if is_judged || !judgement.failures.is_empty() {
             return (number, drawing, judgement);
@@ -232,9 +243,13 @@ fn check(profile: Profile, seeds: Range<u64>) -> Vec<Vec<u32>> {
     let mut failing = Vec::new();
     let mut first = None;
     let mut drawn = Vec::new();
+    let mut compared = [0; 2];
     for seed in seeds {
         let (number, drawing, judgement) = draw(profile, seed, &mut probes);
         drawn.push(drawing.program().instructions());
+        let Judgement { judged, apart, .. } = judgement;
+        note(&format!("seed {number} of {profile:?}"), judged, apart);
+        compared = [compared[0] + judged, compared[1] + apart];
         if judgement.failures.is_empty() {
             continue;
         }
@@ -249,6 +264,14 @@ fn check(profile: Profile, seeds: Range<u64>) -> Vec<Vec<u32>> {
         let smaller = describe_smaller(&drawing, &judgement);
         panic!("seed {} of {profile:?}: {smaller}", failing[0]);
     }
+    // Of a vertex shader the devices show neither the position nor the depth of
+    // the fog, and the scene has a place for every lane of both.
+    let least = if profile.is_vertex() { 10 } else { 70 };
+    let [judged, apart] = compared;
+    assert!(
+        judged * 100 >= (judged + apart) * least,
+        "the devices leave too much of {profile:?} apart: {judged} judged, {apart} apart"
+    );
     drawn
 }
 

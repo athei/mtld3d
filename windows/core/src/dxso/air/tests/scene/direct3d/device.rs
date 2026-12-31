@@ -34,6 +34,8 @@ use crate::dxso::DeclUsage;
 
 /// The version `Direct3DCreate9` is asked for.
 const SDK_VERSION: u32 = 32;
+/// The start of what a failed test says about a shader a device does not take.
+pub const REFUSED: &str = "REFUSED";
 /// The device type of the reference rasterizer.
 const REFERENCE: u32 = 2;
 /// `D3DCREATE_FPU_PRESERVE`: the tests keep the rounding of the thread.
@@ -345,7 +347,7 @@ impl Device {
         result.map_err(|error| {
             let stage = if is_vertex { "vertex" } else { "pixel" };
             let reasons = refusals(tokens).join("; ");
-            format!("REFUSED {} {stage}: {error}: {reasons}", self.name)
+            format!("{REFUSED} {} {stage}: {error}: {reasons}", self.name)
         })
     }
 

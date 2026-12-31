@@ -51,12 +51,54 @@ const fn case(
     }
 }
 
+impl Case {
+    /// What D3D9 says to a use of the opcode in a stage of model 3 that has none like it.
+    const fn refusal(&self, is_vertex: bool) -> Option<&'static str> {
+        match (self.opcode, is_vertex) {
+            (SUB, false) => Some("not supported by version"),
+            (SUB | CMP | DP2ADD, true) | (SLT | SGE | SGN | EXPP | LOGP | LIT | DST, false) => {
+                Some("Unrecognized instruction")
+            }
+            (SGN, true) if self.sources.len() == 1 => Some("Invalid parameter count"),
+            _ => None,
+        }
+    }
+
+    /// What D3D9 says to a mask other than that of the case.
+    const fn refusal_of_mask(&self, mask: u32) -> Option<&'static str> {
+        match self.opcode {
+            M4X4 | M4X3 | M3X4 | M3X3 | M3X2 | NRM if mask != self.mask => Some("writemask"),
+            _ => None,
+        }
+    }
+}
+
+/// Draw an opcode behind the start of a shader in every stage of model 3 that has it.
+fn compute(case: &Case, inputs: &Inputs, start: impl Fn(Program) -> Program) {
+    let compute = |stage| {
+        let to = r(0).write(case.mask);
+        start(stage).op_on_copies(4, case.opcode, to, case.sources)
+    };
+    refused(case.refusal(false), || {
+        let program = compute(Program::pixel(3)).op(MOV, oc(0).all(), &[r(0).read()]);
+        assert_close(case.name, shade(case.name, &program, inputs), case.expected);
+    });
+    refused(case.refusal(true), || {
+        let stage = vertex_with_position().declare(DeclUsage::Texcoord, 0, o(1).all());
+        let program = compute(stage).op(MOV, o(1).all(), &[r(0).read()]);
+        let result = returned(case.name, &program, inputs);
+        assert_close(case.name, result, case.expected);
+    });
+}
+
 const A: Src = c(0).read();
 const B: Src = c(1).read();
 const C: Src = c(2).read();
+/// The registers D3D9 wants next to the operand of `sgn` for the steps in between.
+const STEPS: [Src; 2] = [r(8).read(), r(9).read()];
 
 /// The opcodes with the results D3D9 defines for the constants of [`ROWS`].
-const CASES: [Case; 37] = [
+const CASES: [Case; 38] = [
     case("mov", MOV, ALL, &[A], ROWS[0]),
     case("add", ADD, ALL, &[A, B], [1.0, 2.0, 2.25, 1.75]),
     case("sub", SUB, ALL, &[A, B], [2.0, -6.0, -1.75, 4.25]),
@@ -72,6 +114,13 @@ const CASES: [Case; 37] = [
     case("frc", FRC, ALL, &[C], [0.75, 0.0, 0.0, 0.5]),
     case("abs", ABS, ALL, &[A], [1.5, 2.0, 0.25, 3.0]),
     case("sgn", SGN, ALL, &[A], [1.0, -1.0, 1.0, 1.0]),
+    case(
+        "sgn with room for its steps",
+        SGN,
+        ALL,
+        &[A, STEPS[0], STEPS[1]],
+        [1.0, -1.0, 1.0, 1.0],
+    ),
     case("cmp", CMP, ALL, &[A, B, C], [-0.5, -1.0, 2.0, -1.25]),
     case("rcp", RCP, ALL, &[c(0).lane(3)], [0.333_333_34; 4]),
     case("rcp negative", RCP, ALL, &[c(0).lane(1)], [-0.5; 4]),
@@ -145,11 +194,7 @@ fn shade(name: &str, program: &Program, inputs: &Inputs) -> [f32; 4] {
 fn opcodes_compute_what_d3d9_defines() {
     let inputs = inputs_with_rows();
     for case in CASES.iter().chain(&LANE_CASES) {
-        let program = Program::pixel(3)
-            .op(case.opcode, r(0).write(case.mask), case.sources)
-            .op(MOV, oc(0).all(), &[r(0).read()]);
-        let result = shade(case.name, &program, &inputs);
-        assert_close(case.name, result, case.expected);
+        compute(case, &inputs, |program| program);
     }
 }
 
@@ -169,27 +214,46 @@ fn opcodes_agree_with_their_twins_in_both_stages() {
         .declare(DeclUsage::Texcoord, 1, v(1).all())
         .declare(DeclUsage::Texcoord, 2, v(2).all())
         .op(MOV, o(0).all(), &[v(3).read()]);
-    // Of a power that is too large the twin makes infinity.
-    let power = [sources[0], v(1).swizzle([2, 0, 3, 1]).modifier(ABSOLUTE)];
+    // The opcodes of one lane read the same one in all four. Of a power that is
+    // too large the twin makes infinity.
+    let single = [v(0).lane(1).negated(), v(1).lane(2).modifier(ABSOLUTE)];
+    let sum = [sources[0], sources[1], v(2).lane(3)];
+    let plain = [v(0).read().negated(), v(1).read()];
+    let steps = [sources[0], STEPS[0], STEPS[1]];
     for case in CASES.iter().chain(&LANE_CASES) {
-        let sources = match case.opcode {
+        let used = match case.opcode {
             M4X4 | M4X3 | M3X4 | M3X3 | M3X2 => &matrix[..],
-            POW => &power,
+            RCP | RSQ | EXP | EXPP | LOG | LOGP | POW | SINCOS => &single,
+            DP2ADD => &sum,
+            SGN => &steps,
             _ => &sources,
         };
-        let sources = &sources[..case.sources.len()];
-        for mask in [case.mask, case.mask & 0b0101, case.mask & 0b1010] {
-            let pixel = pixel_with_inputs()
-                .op(case.opcode, r(0).write(mask), sources)
-                .op(MOV, oc(0).all(), &[r(0).read()]);
-            let vertex = vertex
-                .clone()
-                .op(case.opcode, r(0).write(mask), sources)
-                .op(MOV, o(1).all(), &[r(0).read()]);
+        let forms = if case.opcode == CRS {
+            vec![(used, Some("Swizzle not permitted")), (&plain, None)]
+        } else {
+            vec![(used, None)]
+        };
+        let masks = [case.mask, case.mask & 0b0101, case.mask & 0b1010];
+        for ((used, refusal), mask) in forms
+            .into_iter()
+            .flat_map(|form| masks.map(|mask| (form, mask)))
+        {
+            let sources = &used[..case.sources.len()];
+            let refusal = refusal.or_else(|| case.refusal_of_mask(mask));
             let inputs = Inputs::new(u64::from(mask) + 2);
-            let variant = VariantKey::default();
-            agree(case.name, &pixel.parse(), variant, &inputs);
-            agree_vertex(case.name, &vertex.parse(), PLAIN, &inputs);
+            refused(case.refusal(false).or(refusal), || {
+                let pixel = pixel_with_inputs()
+                    .op_on_copies(4, case.opcode, r(0).write(mask), sources)
+                    .op(MOV, oc(0).all(), &[r(0).read()]);
+                agree(case.name, &pixel.parse(), VariantKey::default(), &inputs);
+            });
+            refused(case.refusal(true).or(refusal), || {
+                let vertex = vertex
+                    .clone()
+                    .op_on_copies(4, case.opcode, r(0).write(mask), sources)
+                    .op(MOV, o(1).all(), &[r(0).read()]);
+                agree_vertex(case.name, &vertex.parse(), PLAIN, &inputs);
+            });
         }
     }
 }
@@ -225,13 +289,11 @@ fn a_nan_is_less_and_not_greater_or_equal() {
     let mut inputs = Inputs::new(1);
     inputs.set(0, [f32::NAN, 1.0, f32::NAN, 1.0]);
     inputs.set(1, [1.0, f32::NAN, f32::NAN, 1.0]);
-    for (name, opcode, expected) in [
-        ("slt", SLT, [1.0, 1.0, 1.0, 0.0]),
-        ("sge", SGE, [0.0, 0.0, 0.0, 1.0]),
+    for case in [
+        case("slt", SLT, ALL, &[A, B], [1.0, 1.0, 1.0, 0.0]),
+        case("sge", SGE, ALL, &[A, B], [0.0, 0.0, 0.0, 1.0]),
     ] {
-        let program = Program::pixel(3).op(opcode, oc(0).all(), &[A, B]);
-        let result = shade(name, &program, &inputs);
-        assert_close(name, result, expected);
+        compute(&case, &inputs, |program| program);
     }
 }
 
@@ -357,15 +419,10 @@ fn scalar_opcodes_are_finite_for_every_finite_operand() {
 fn defined_constants_give_the_same_results() {
     let inputs = inputs_with_rows();
     for case in CASES.iter().chain(&LANE_CASES) {
-        let mut program = Program::pixel(3);
-        for (index, row) in (0..).zip(ROWS) {
-            program = program.define(index, row);
-        }
-        let program = program
-            .op(case.opcode, r(0).write(case.mask), case.sources)
-            .op(MOV, oc(0).all(), &[r(0).read()]);
-        let result = shade(case.name, &program, &inputs);
-        assert_close(case.name, result, case.expected);
+        compute(case, &inputs, |program| {
+            let rows = (0..).zip(ROWS);
+            rows.fold(program, |program, (index, row)| program.define(index, row))
+        });
     }
 }
 
@@ -390,8 +447,12 @@ fn source_modifiers_change_the_operand() {
     for (number, expected) in (1..).zip(expected) {
         let program = Program::pixel(3).op(MOV, oc(0).all(), &[c(0).read().modifier(number)]);
         let name = format!("modifier {number}");
-        let result = shade(&name, &program, &inputs_with_rows());
-        assert_close(&name, result, expected);
+        // The others are for model 1.
+        let is_of_model_3 = matches!(number, 1 | 11 | 12);
+        refused((!is_of_model_3).then_some("Invalid src mod"), || {
+            let result = shade(&name, &program, &inputs_with_rows());
+            assert_close(&name, result, expected);
+        });
     }
 }
 
@@ -412,15 +473,15 @@ fn destination_modifiers_change_the_result() {
             [0.1875, 0.0, 0.031_25, 0.375],
         ),
     ] {
-        let program = Program::pixel(3).op(MOV, dst, &[A]);
-        let comparison = scene::compare_pixel(
-            &mut Emitter::new(),
-            &program.parse(),
-            VariantKey::default(),
-            &inputs_with_rows(),
-        );
-        let comparison = comparison.expect("AIR");
-        assert_close(name, comparison.air[0][0], expected);
+        let program = Program::pixel(3).op(MOV, dst, &[A]).parse();
+        let is_shifted = name != "saturate";
+        refused(is_shifted.then_some("shifts not permitted"), || {
+            let variant = VariantKey::default();
+            let inputs = inputs_with_rows();
+            let comparison = scene::compare_pixel(&mut Emitter::new(), &program, variant, &inputs);
+            let comparison = comparison.expect("AIR");
+            assert_close(name, comparison.air[0][0], expected);
+        });
     }
 }
 
@@ -434,8 +495,17 @@ fn an_instruction_reads_its_operands_before_it_writes() {
         .op(M4X4, whole, &[r(0).swizzle([3, 2, 1, 0]), B])
         .bare(NOP, &[])
         .op(MOV, oc(0).all(), &[r(0).read()]);
-    let result = shade("overlap", &program, &inputs_with_rows());
-    assert_close("overlap", result, [-12.0, 5.875, 4.75, -2.0]);
+    refused("Dest register cannot be the same", || {
+        let result = shade("overlap", &program, &inputs_with_rows());
+        assert_close("overlap", result, [-12.0, 5.875, 4.75, -2.0]);
+    });
+    let reversed = r(0).swizzle([3, 2, 1, 0]);
+    let program = Program::pixel(3)
+        .op(MOV, whole, &[A])
+        .op(MAD, whole, &[reversed, r(0).read(), reversed])
+        .op(MOV, oc(0).all(), &[r(0).read()]);
+    let result = shade("reversed", &program, &inputs_with_rows());
+    assert_close("reversed", result, [7.5, -0.25, -2.5, 6.0]);
 }
 
 /// Registers of the other files as operands of a computation.
@@ -451,10 +521,13 @@ fn integers_and_address_lanes_read_as_floats() {
         color_out_mask: 0b11,
         ..VariantKey::default()
     };
-    let comparison = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, &inputs);
-    let comparison = comparison.expect("AIR");
-    assert_close("int", comparison.air[0][0], [-7.0, 2.0, 100.0, 0.0]);
-    assert_close("defi", comparison.air[1][0], [11.0, -7.0, 3.0, 4.0]);
+    let program = program.parse();
+    refused("i4.y", || {
+        let comparison = scene::compare_pixel(&mut Emitter::new(), &program, variant, &inputs);
+        let comparison = comparison.expect("AIR");
+        assert_close("int", comparison.air[0][0], [-7.0, 2.0, 100.0, 0.0]);
+        assert_close("defi", comparison.air[1][0], [11.0, -7.0, 3.0, 4.0]);
+    });
 
     let program = Program::vertex(3)
         .declare(DeclUsage::Position, 0, o(0).all())
@@ -463,7 +536,9 @@ fn integers_and_address_lanes_read_as_floats() {
         .op(MOV, o(0).all(), &[v(0).read()])
         .op(program::MOVA, a(0).all(), &[A])
         .op(MOV, o(1).all(), &[a(0).read()]);
-    agree_vertex("a0", &program.parse(), PLAIN, &inputs);
+    refused("Invalid reg type", || {
+        agree_vertex("a0", &program.parse(), PLAIN, &inputs);
+    });
 }
 
 /// Any base to the power of zero is one, zero itself too, however the shader makes the exponent.

@@ -108,8 +108,8 @@ fn leaves(devices: &Devices, major: u32, shaders: &[Program; 2]) -> [bool; 2] {
     let vertex = vertex(major).tokens();
     let vertices = triangles();
     let inputs = Inputs::new(1);
-    let reference = devices.reference.as_ref().expect("both devices");
-    [&devices.warp, reference].map(|device| {
+    let warp = devices.warp.as_ref().expect("both devices");
+    [warp, &devices.reference].map(|device| {
         shaders.iter().any(|shader| {
             let draw = Draw {
                 vertex: &vertex,
@@ -136,9 +136,6 @@ fn leaves(devices: &Devices, major: u32, shaders: &[Program; 2]) -> [bool; 2] {
 #[test]
 fn inputs_come_from_the_centre_or_from_a_covered_place() {
     let devices = Devices::new();
-    if devices.reference.is_none() {
-        return;
-    }
     let old = |to: Dst| Program::pixel(2).declare(DeclUsage::Position, 0, to);
     let new = |usage, to: Dst| Program::pixel(3).declare(usage, 0, to);
     let cases = [

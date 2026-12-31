@@ -30,7 +30,7 @@ mod draws;
 pub use draws::Devices;
 pub use draws::{
     IS_MICROSOFT, compare_pixel, compare_pixel_with, compare_vertex, coordinates, draw_pixel,
-    draw_vertex, drawable_key, drawable_variant,
+    draw_vertex, drawable_key, drawable_variant, refused,
 };
 #[cfg(target_os = "macos")]
 pub use draws::{

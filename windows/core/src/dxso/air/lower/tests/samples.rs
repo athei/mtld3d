@@ -126,10 +126,13 @@ fn sampling(opcode: u32, sampler: Src, more: &[Src]) -> Program {
         .into_iter()
         .chain(more.iter().copied())
         .collect();
-    pixel_with_inputs()
-        .sampler(SLOT, TextureType::Texture2D)
-        .op(opcode, r(0).all(), &sources)
-        .op(MOV, oc(0).all(), &[r(0).read()])
+    let program = pixel_with_inputs().sampler(SLOT, TextureType::Texture2D);
+    let program = if more.is_empty() {
+        program.op(opcode, r(0).all(), &sources)
+    } else {
+        program.op_on_copies(4, opcode, r(0).all(), &sources)
+    };
+    program.op(MOV, oc(0).all(), &[r(0).read()])
 }
 
 /// The twin of `texldd` does not compile where the key names a depth texture and a cube.
@@ -189,11 +192,12 @@ fn a_shader_samples_all_sixteen_slots_and_reads_the_whole_file() {
                 &[r(1).read(), c(slot).read(), r(0).read()],
             );
     }
+    program = program.op(MOV, r(2).all(), &[c(223).read()]);
     for index in 16..224 {
         program = program.op(
             program::MAD,
             r(0).all(),
-            &[r(0).swizzle([1, 2, 3, 0]), c(224).lane(0), c(index).read()],
+            &[r(0).swizzle([1, 2, 3, 0]), r(2).lane(0), c(index).read()],
         );
     }
     let program = program.op(MOV, oc(0).all(), &[r(0).read()]);
@@ -205,7 +209,7 @@ fn a_shader_samples_all_sixteen_slots_and_reads_the_whole_file() {
         ..VariantKey::default()
     };
     let mut inputs = Inputs::new(1);
-    inputs.set(224, [0.5; 4]);
+    inputs.set(223, [0.5; 4]);
     agree("sixteen samplers", &program.parse(), variant, &inputs);
 }
 
@@ -216,9 +220,11 @@ fn model_2_reads_the_coordinates_without_a_semantic() {
         .declare(DeclUsage::Position, 0, program::a(0).all())
         .declare(DeclUsage::Position, 0, program::a(5).all())
         .declare(DeclUsage::Position, 0, v(0).all())
+        .declare(DeclUsage::Position, 0, v(1).all())
         .sampler(0, TextureType::Texture2D)
         .op(TEXLD, r(0).all(), &[program::a(5).read(), s(0).read()])
-        .op(
+        .op_on_copies(
+            4,
             program::MAD,
             r(0).all(),
             &[r(0).read(), program::a(0).read(), v(1).read()],

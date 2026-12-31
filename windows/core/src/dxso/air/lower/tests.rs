@@ -10,7 +10,7 @@ use super::super::{
         image::CLEAR,
         program::{self, MAD, Program, Src, c, oc, r, v},
         reference,
-        scene::{self, Inputs, Pixels, is_close},
+        scene::{self, Inputs, Pixels, is_close, refused},
     },
 };
 use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};
@@ -134,4 +134,30 @@ fn pixel_with_inputs() -> Program {
     (0..4).fold(Program::pixel(3), |program, index| {
         program.declare(DeclUsage::Texcoord, index, v(index).all())
     })
+}
+
+/// A `vs_3_0` prologue that places its vertices; `v1` to `v3` are texture coordinates.
+fn vertex_with_position() -> Program {
+    Program::vertex(3)
+        .declare(DeclUsage::Position, 0, program::o(0).all())
+        .declare(DeclUsage::Position, 0, v(0).all())
+        .declare(DeclUsage::Texcoord, 0, v(1).all())
+        .declare(DeclUsage::Texcoord, 1, v(2).all())
+        .declare(DeclUsage::Texcoord, 2, v(3).all())
+        .op(program::MOV, program::o(0).all(), &[v(0).read()])
+}
+
+/// The first texture coordinate of the first point.
+///
+/// The columns of a point show four varyings each, this one in the third target.
+fn first_coordinate(targets: &Pixels) -> [f32; 4] {
+    let is_drawn = |pixel: &&[f32; 4]| pixel[0].to_bits() != CLEAR.to_bits();
+    let pixel = targets[2].iter().step_by(8).find(is_drawn);
+    *pixel.expect("a point")
+}
+
+/// The first texture coordinate a vertex shader returns for its points.
+fn returned(name: &str, program: &Program, inputs: &Inputs) -> [f32; 4] {
+    let targets = agree_vertex(name, &program.parse(), PLAIN, inputs);
+    first_coordinate(&targets)
 }

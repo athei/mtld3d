@@ -80,7 +80,7 @@ fn compute(
 ) -> [f32; 4] {
     let sources = [c(0), c(1), c(2)].map(program::Reg::read);
     let program = Program::pixel(3)
-        .op(opcode, r(0).write(mask), &sources[..operands])
+        .op_on_copies(4, opcode, r(0).write(mask), &sources[..operands])
         .op(MOV, oc(0).all(), &[r(0).read()]);
     let variant = VariantKey::default();
     let comparison = scene::compare_pixel(emitter, &program.parse(), variant, inputs);
@@ -173,9 +173,15 @@ fn other_opcodes_keep_their_value_with_the_option() {
     for case in [LRP_CASE, DST_CASE, CRS_CASE, NRM_CASE] {
         for seed in 1..5 {
             let inputs = Inputs::new(seed);
-            let expected = compute(&mut plain, case, &inputs);
-            let result = compute(&mut tested, case, &inputs);
-            assert_close(&format!("opcode {}", case.0), result, expected);
+            // Pixel shaders have no `dst`.
+            refused(
+                (case == DST_CASE).then_some("Unrecognized instruction"),
+                || {
+                    let expected = compute(&mut plain, case, &inputs);
+                    let result = compute(&mut tested, case, &inputs);
+                    assert_close(&format!("opcode {}", case.0), result, expected);
+                },
+            );
         }
     }
 }

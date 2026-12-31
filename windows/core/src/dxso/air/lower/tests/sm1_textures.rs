@@ -284,13 +284,16 @@ fn a_coordinate_as_colour() {
         let color = drawn("texcoord", &program, variant, &inputs);
         assert_close("texcoord", color, [1.0, 0.0, 0.25, 1.0]);
     }
-    let program = Program::pixel_1(4).op(MOV, r(0).all(), &[c(0).read()]).op(
-        TEXCOORD,
-        r(0).write(RGB),
-        &[a(0).read()],
-    );
-    let color = drawn("texcrd", &program, variant, &inputs);
-    assert_close("texcrd", color, [1.5, -0.5, 0.25, 0.125]);
+    let coordinate = |program: Program| program.op(TEXCOORD, r(0).write(RGB), &[a(0).read()]);
+    let start = || Program::pixel_1(4);
+    let late = coordinate(start().op(MOV, r(0).all(), &[c(0).read()]));
+    let first = coordinate(start()).op(MOV, r(0).write(!RGB & 0xF), &[c(0).read()]);
+    for (program, refusal) in [(late, Some("cannot be after arithmetic")), (first, None)] {
+        refused(refusal, || {
+            let color = drawn("texcrd", &program, variant, &inputs);
+            assert_close("texcrd", color, [1.5, -0.5, 0.25, 0.125]);
+        });
+    }
 }
 
 /// `texkill` tests three lanes: of the coordinate, or in `ps_1_4` of the register.
@@ -386,8 +389,10 @@ fn texbem_takes_the_matrix_of_its_stage() {
         let mut inputs = with_bump(inputs(&[[0.5, 0.25, 0.5, 1.0]]), stage);
         inputs.set_coordinate(stage, [0.0625, 0.125, 0.0, 1.0]);
         let name = format!("stage {stage}");
-        let color = drawn(&name, &program, VariantKey::default(), &inputs);
-        assert_close(&name, color, texel(0.4375, 0.375));
+        refused((stage > 3).then_some("Invalid dest reg num"), || {
+            let color = drawn(&name, &program, VariantKey::default(), &inputs);
+            assert_close(&name, color, texel(0.4375, 0.375));
+        });
     }
 }
 
@@ -500,8 +505,11 @@ fn a_colour_as_coordinate() {
             volume_texel(red, green, blue),
         ),
     ] {
-        let color = drawn(name, &program, variant, &inputs);
-        assert_close(name, color, expected);
+        let refusal = name.ends_with("_bx2").then_some("_bx2 cannot be used");
+        refused(refusal, || {
+            let color = drawn(name, &program, variant, &inputs);
+            assert_close(name, color, expected);
+        });
     }
 }
 

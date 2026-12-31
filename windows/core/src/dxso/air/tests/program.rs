@@ -110,6 +110,8 @@ const RELATIVE: u32 = 1 << 13;
 const IDENTITY: u32 = 0xE4 << 16;
 const ALL_LANES: u32 = 0xF << 16;
 const MODIFIER: u32 = 0xF << 24;
+/// Which lane each lane of a source reads.
+const SWIZZLE: u32 = 0xFF << 16;
 /// The kind of a register, above and below the swizzle and the modifier.
 const KIND: u32 = 0x7000_1800;
 const INDEX: u32 = 0x7FF;
@@ -393,6 +395,39 @@ impl Program {
     /// Add an instruction; `opcode` includes its control bits.
     pub fn op(self, opcode: u32, dst: Dst, sources: &[Src]) -> Self {
         self.instruction(opcode, &[dst.0], sources)
+    }
+
+    /// Add an instruction that reads copies of its constants and inputs.
+    ///
+    /// D3D9 lets an instruction read one constant and one input, however often,
+    /// and any temporaries. The copies are in the temporaries from `first` on.
+    pub fn op_on_copies(self, first: u32, opcode: u32, dst: Dst, sources: &[Src]) -> Self {
+        let rows = match opcode {
+            M4X4 | M3X4 => 4,
+            M4X3 | M3X3 => 3,
+            M3X2 => 2,
+            _ => 1,
+        };
+        let mut program = self;
+        let mut next = first;
+        let mut copies = Vec::new();
+        for (at, &source) in sources.iter().enumerate() {
+            let Src(token, index) = source;
+            let form = token & (SWIZZLE | MODIFIER);
+            let Src(plain, _) = Reg(token & !(SWIZZLE | MODIFIER)).read();
+            let is_copied =
+                index.is_none() && [v(0), c(0)].iter().any(|of| of.0 & KIND == token & KIND);
+            if !is_copied {
+                copies.push(source);
+                continue;
+            }
+            copies.push(Src(r(next).0 | form, None));
+            for row in 0..if at == 1 { rows } else { 1 } {
+                program = program.op(MOV, r(next).all(), &[Src(plain + row, None)]);
+                next += 1;
+            }
+        }
+        program.op(opcode, dst, &copies)
     }
 
     /// Add an instruction that runs in the lanes where `predicate` holds.

@@ -74,7 +74,7 @@ impl Generator {
         let [x, y] = [self.source(), self.source()];
         let comparison = self.comparison();
         if self.counters > 0 && self.random.below(6) == 0 {
-            let row = c(ROWS).relative(AL, 0);
+            let row = c(ROWS).counted();
             return program.op(
                 ADD,
                 self.register().write(mask),

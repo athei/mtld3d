@@ -239,29 +239,60 @@ fn sources_have_their_modifiers() {
     }
 }
 
-/// `_dz` and `_dw` divide by a lane, and a quotient by zero is one.
+/// Shaders of a coordinate divided by a lane, `x` and `y` of (1, -3, 2, 4) divided, and a refusal.
+///
+/// D3D9 wants coordinates ahead of arithmetic, and has `_dz` for `texld` of a
+/// temporary alone.
+fn divided_coordinates() -> [(Program, [f32; 2], Option<&'static str>); 3] {
+    let divided = |program: Program, modifier, swizzle| {
+        let source = a(0).swizzle(swizzle).modifier(modifier);
+        program.op(TEXCOORD, r(0).write(0b0011), &[source])
+    };
+    let start = || Program::pixel_1(4);
+    let after = || start().op(MOV, r(0).all(), &[c(1).read()]);
+    let ahead = divided(start(), BY_W, [0, 1, 3, 3]);
+    [
+        (
+            divided(after(), BY_Z, [0, 1, 2, 2]),
+            [0.5, -1.5],
+            Some("_dz(=_db) modifier"),
+        ),
+        (
+            divided(after(), BY_W, [0, 1, 3, 3]),
+            [0.25, -0.75],
+            Some("cannot be after arithmetic"),
+        ),
+        (
+            ahead.op(MOV, r(0).write(0b1100), &[c(1).read()]),
+            [0.25, -0.75],
+            None,
+        ),
+    ]
+}
+
+/// `_dz` and `_dw` divide by a lane.
 #[test]
 fn a_coordinate_divides_by_its_third_or_last_lane() {
     let mut inputs = rows();
-    let program = |modifier, swizzle| {
-        Program::pixel_1(4).op(MOV, r(0).all(), &[c(1).read()]).op(
-            TEXCOORD,
-            r(0).write(0b0011),
-            &[a(0).swizzle(swizzle).modifier(modifier)],
-        )
-    };
-    let [by_z, by_w] = [program(BY_Z, [0, 1, 2, 2]), program(BY_W, [0, 1, 3, 3])];
     inputs.set_coordinate(0, [1.0, -3.0, 2.0, 4.0]);
-    let color = drawn("_dz", &by_z, &inputs);
-    assert_close("_dz", color, [0.5, -1.5, 0.125, 1.0]);
-    let color = drawn("_dw", &by_w, &inputs);
-    assert_close("_dw", color, [0.25, -0.75, 0.125, 1.0]);
-    inputs.set_coordinate(0, [2.0, -3.0, 0.0, 4.0]);
-    let color = drawn_by_air("_dz of zero", &by_z, &inputs);
-    assert_close("_dz of zero", color, [1.0, 1.0, 0.125, 1.0]);
-    inputs.set_coordinate(0, [2.0, -3.0, 4.0, 0.0]);
-    let color = drawn_by_air("_dw of zero", &by_w, &inputs);
-    assert_close("_dw of zero", color, [1.0, 1.0, 0.125, 1.0]);
+    for (program, expected, refusal) in divided_coordinates() {
+        refused(refusal, || {
+            let color = drawn("divided", &program, &inputs);
+            let [x, y] = expected;
+            assert_close("divided", color, [x, y, 0.125, 1.0]);
+        });
+    }
+}
+
+/// The text has one for a quotient by zero, and Microsoft's devices a large number.
+#[test]
+fn a_coordinate_divided_by_zero_is_one() {
+    let mut inputs = rows();
+    inputs.set_coordinate(0, [2.0, -3.0, 0.0, 0.0]);
+    for (program, ..) in divided_coordinates() {
+        let color = drawn_by_air("by zero", &program, &inputs);
+        assert_close("by zero", color, [1.0, 1.0, 0.125, 1.0]);
+    }
 }
 
 /// Up to `ps_1_3` the alpha of `r0` decides for all lanes, and one half is not above one half.
@@ -285,7 +316,11 @@ fn cnd_tests_one_lane_before_ps_1_4() {
 fn cnd_tests_every_lane_in_ps_1_4() {
     let mut inputs = rows();
     inputs.set(3, [0.75, 0.5, 0.25, 1.0]);
-    let program = Program::pixel_1(4).op(CND, r(0).all(), &[c(3).read(), c(1).read(), c(2).read()]);
+    let program = Program::pixel_1(4).op(MOV, r(1).all(), &[c(2).read()]).op(
+        CND,
+        r(0).all(),
+        &[c(3).read(), c(1).read(), r(1).read()],
+    );
     let color = drawn("ps_1_4", &program, &inputs);
     assert_close("ps_1_4", color, [0.5, 0.625, 0.375, 1.0]);
 }
@@ -405,8 +440,9 @@ fn cmp_takes_the_first_choice_from_zero_on() {
     let mut inputs = rows();
     inputs.set(3, [0.5, 0.0, -0.25, -0.0]);
     for minor in 2..=4 {
-        let program =
-            Program::pixel_1(minor).op(CMP, r(0).all(), &[c(3).read(), c(1).read(), c(2).read()]);
+        let program = Program::pixel_1(minor)
+            .op(MOV, r(1).all(), &[c(2).read()])
+            .op(CMP, r(0).all(), &[c(3).read(), c(1).read(), r(1).read()]);
         let color = drawn("cmp", &program, &inputs);
         assert_close("cmp", color, [0.5, -0.25, 0.375, 1.0]);
     }
@@ -465,8 +501,10 @@ fn a_pair_reads_the_coordinate_its_first_half_replaces() {
         r(0).all(),
         &[a(0).read()],
     );
-    let color = drawn_by_air("coordinate", &program, &inputs);
-    assert_close("coordinate", color, [0.5, 0.25, 0.75, 0.125]);
+    refused("Read of uninitialized", || {
+        let color = drawn_by_air("coordinate", &program, &inputs);
+        assert_close("coordinate", color, [0.5, 0.25, 0.75, 0.125]);
+    });
 }
 
 /// `nop` does nothing in any version.
@@ -479,8 +517,10 @@ fn nop_leaves_the_registers() {
             .bare(NOP, &[])
             .op(ADD, r(0).write(RGB), &[r(0).read(), c(1).read()])
             .bare(NOP, &[]);
-        let color = drawn("nop", &program, &rows());
-        assert_close("nop", color, [0.75, 0.5, 1.125, -0.5]);
+        refused((minor == 0).then_some("no longer supported"), || {
+            let color = drawn("nop", &program, &rows());
+            assert_close("nop", color, [0.75, 0.5, 1.125, -0.5]);
+        });
     }
 }
 
@@ -499,14 +539,17 @@ fn a_texture_register_is_a_register() {
         (RGB, [0.5, -0.25, 0.125, 0.125]),
         (ALPHA, [0.5, 0.25, 0.75, 1.0]),
     ] {
-        let color = drawn("tN", &start(mask), &inputs);
-        assert_close("tN", color, expected);
+        refused((mask != 0b1111).then_some("Read of uninitialized"), || {
+            let color = drawn("tN", &start(mask), &inputs);
+            assert_close("tN", color, expected);
+        });
     }
 }
 
 #[test]
 fn the_arithmetic_is_that_of_the_later_models() {
-    let [x, y, z] = [c(0).read(), c(1).read(), c(2).read()];
+    // D3D9 lets an instruction read two constants.
+    let [x, y, z] = [c(0).read(), c(1).read(), r(1).read()];
     let cases: [(&str, u32, &[Src], [f32; 4]); 6] = [
         ("add", ADD, &[x, y], [0.75, 0.5, 1.125, 0.5]),
         ("sub", SUB, &[x, y], [-0.25, 1.0, 0.875, -1.5]),
@@ -516,7 +559,10 @@ fn the_arithmetic_is_that_of_the_later_models() {
         ("dp3", DP3, &[x, y], [0.0625; 4]),
     ];
     for (name, opcode, sources, expected) in cases {
-        let program = Program::pixel_1(4).op(opcode, r(0).all(), sources);
+        let program =
+            Program::pixel_1(4)
+                .op(MOV, r(1).all(), &[c(2).read()])
+                .op(opcode, r(0).all(), sources);
         let color = drawn(name, &program, &rows());
         assert_close(name, color, expected);
     }
@@ -530,8 +576,18 @@ fn phase_keeps_the_registers() {
         .op(MOV, r(1).all(), &[c(1).read()])
         .bare(PHASE, &[])
         .op(ADD, r(0).all(), &[r(0).read(), r(1).read()]);
-    let color = drawn("phase", &program, &rows());
-    assert_close("phase", color, [0.75, 0.5, 1.125, 0.5]);
+    refused("Read of uninitialized", || {
+        let color = drawn("phase", &program, &rows());
+        assert_close("phase", color, [0.75, 0.5, 1.125, 0.5]);
+    });
+    let program = Program::pixel_1(4)
+        .op(MOV, r(0).all(), &[c(0).read()])
+        .op(MOV, r(1).all(), &[c(1).read()])
+        .bare(PHASE, &[])
+        .op(ADD, r(0).write(RGB), &[r(0).read(), r(1).read()])
+        .op(MOV, r(0).write(ALPHA), &[c(1).read()]);
+    let color = drawn("phase without the alpha", &program, &rows());
+    assert_close("phase without the alpha", color, [0.75, 0.5, 1.125, 1.0]);
 }
 
 /// The colours of the vertex shader are inputs by number.
@@ -631,7 +687,7 @@ fn vertex_opcodes_have_their_model_1_results() {
         ),
     ];
     for (name, opcode, sources, expected) in cases {
-        let program = vertex().op(opcode, ot(0).all(), sources);
+        let program = vertex().op_on_copies(4, opcode, ot(0).all(), sources);
         let result = returned(name, &program, FIRST_COORDINATE, &inputs);
         assert_close(name, result, expected);
     }
@@ -737,22 +793,30 @@ fn expp_computes_the_lanes_of_its_mask() {
 fn vertex_outputs_have_limits_and_defaults() {
     let mut inputs = rows();
     inputs.set(4, [3.0, -1.0, 0.5, 2.0]);
-    let program = vertex()
-        .op(MOV, od(0).all(), &[c(4).read()])
-        .op(MOV, raster(1).write(1), &[c(5).lane(0)])
-        .op(MOV, ot(0).write(0b0011), &[c(4).read()]);
     let limited = [1.0, 0.0, 0.5, 1.0];
     inputs.set(5, [0.375; 4]);
-    for (name, program, number, expected) in [
-        ("oD0", &program, FIRST_COLOR, limited),
-        ("oD0 unwritten", &vertex(), FIRST_COLOR, [1.0; 4]),
-        ("oD1 unwritten", &vertex(), FIRST_COLOR + 1, [0.0; 4]),
+    for (name, number, expected) in [
+        ("oD0 unwritten", FIRST_COLOR, [1.0; 4]),
+        ("oD1 unwritten", FIRST_COLOR + 1, [0.0; 4]),
     ] {
-        let result = returned(name, program, number, &inputs);
+        let result = returned(name, &vertex(), number, &inputs);
         assert_close(name, result, expected);
     }
-    let [x, y, ..] = returned("oT0", &program, FIRST_COORDINATE, &inputs);
-    assert!(is_close(x, 3.0) && is_close(y, -1.0), "oT0 {x}, {y}");
-    let [factor, ..] = returned("oFog", &program, FOG, &inputs);
-    assert!(is_close(factor, 0.375), "oFog {factor}");
+    for (fog, refusal) in [
+        (raster(1).write(1), Some("must have full write mask")),
+        (raster(1).all(), None),
+    ] {
+        let program = vertex()
+            .op(MOV, od(0).all(), &[c(4).read()])
+            .op(MOV, fog, &[c(5).lane(0)])
+            .op(MOV, ot(0).write(0b0011), &[c(4).read()]);
+        refused(refusal, || {
+            let result = returned("oD0", &program, FIRST_COLOR, &inputs);
+            assert_close("oD0", result, limited);
+            let [x, y, ..] = returned("oT0", &program, FIRST_COORDINATE, &inputs);
+            assert!(is_close(x, 3.0) && is_close(y, -1.0), "oT0 {x}, {y}");
+            let [factor, ..] = returned("oFog", &program, FOG, &inputs);
+            assert!(is_close(factor, 0.375), "oFog {factor}");
+        });
+    }
 }

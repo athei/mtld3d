@@ -600,7 +600,7 @@ impl<'a> Machine<'a> {
     fn result(&self, index: usize, instruction: &Instruction, live: Mask) -> Row {
         let opcode = instruction.opcode;
         let has_exceptions = self.rules.options.contains(Options::EXCEPTIONS);
-        if has_exceptions && exceptions::opens(instruction, self.rules) {
+        if has_exceptions && exceptions::opens(instruction) {
             return [Number::UNKNOWN; 4];
         }
         if self.threads[index].stages.is_some() && stages::is_addressing(opcode) {

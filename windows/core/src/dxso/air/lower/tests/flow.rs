@@ -57,6 +57,21 @@ fn draw(name: &str, program: &Program, inputs: &Inputs) -> scene::Comparison {
     comparison
 }
 
+/// A vertex shader with zero in `r0`, for what [`run_in_vertex`] shows.
+fn vertex_start() -> Program {
+    vertex_with_position().op(MOV, r(0).all(), &[c(0).read()])
+}
+
+/// As [`run`], for a vertex shader that gives every vertex the same `r0`.
+fn run_in_vertex(name: &str, program: &Program, inputs: &Inputs, expected: [f32; 4]) {
+    let program = program.clone().declare(DeclUsage::Texcoord, 0, o(1).all());
+    let program = program.op(MOV, o(1).all(), &[r(0).read()]);
+    assert_close(name, returned(name, &program, inputs), expected);
+}
+
+/// What the validator of D3D9 says to `c[aL]` in a pixel shader.
+const NO_RELATIVE_CONSTANT: &str = "Relative addressing only permitted on input";
+
 /// As [`draw`], for a shader D3D9 refuses or leaves open.
 fn draw_open(name: &str, program: &Program, inputs: &Inputs) -> scene::Comparison {
     let program = shown(program);
@@ -346,14 +361,18 @@ fn a_loop_runs_as_often_as_its_constant_says_up_to_255() {
             let expected = f32::from(u8::try_from(count.clamp(0, 255)).expect("a byte"));
             let given = counting(start(), opcode, int(3));
             let defined = counting(start().define_int(3, [count, 0, 1, 0]), opcode, int(3));
-            for program in [given, defined] {
+            let is_allowed = (0..=255).contains(&count);
+            let unless_allowed = (!is_allowed).then_some("loop or rep iteration count");
+            for (program, refusal) in [(given, None), (defined, unless_allowed)] {
                 let name = format!("{count} rounds");
-                let comparison = draw(&name, &program, &inputs);
-                if count <= 255 {
-                    assert_agreement(&comparison, &name);
-                }
-                let taken = check(&name, &comparison.air, |_| (0, [expected; 4]));
-                assert_eq!(taken, 1, "{name}");
+                refused(refusal, || {
+                    let comparison = draw(&name, &program, &inputs);
+                    if count <= 255 {
+                        assert_agreement(&comparison, &name);
+                    }
+                    let taken = check(&name, &comparison.air, |_| (0, [expected; 4]));
+                    assert_eq!(taken, 1, "{name}");
+                });
             }
         }
     }
@@ -380,11 +399,7 @@ fn the_loop_counter_starts_and_steps_as_its_constant_says() {
         let program = start()
             .bare(LOOP, &[AL.read(), int(3).read()])
             .op(ADD, r(0).write(0b0001), &[r(0).read(), AL.read()])
-            .op(
-                ADD,
-                r(0).write(0b0010),
-                &[r(0).read(), c(19).relative(AL, 0)],
-            )
+            .op(ADD, r(0).write(0b0010), &[r(0).read(), c(19).counted()])
             .op(MOV, r(0).write(0b0100), &[AL.read()])
             .bare(ENDLOOP, &[]);
         let mut counters =
@@ -394,7 +409,23 @@ fn the_loop_counter_starts_and_steps_as_its_constant_says() {
         let rows: f32 = counters.clone().map(|counter| 2.0 * (counter + 3.0)).sum();
         let last = counters.next_back().expect("a round");
         let name = format!("loop {count} {first} {step}");
-        run(&name, &program, &inputs, 1, |_| (0, [sum, rows, last, 0.0]));
+        refused("Invalid reg type", || {
+            run(&name, &program, &inputs, 1, |_| (0, [sum, rows, last, 0.0]));
+        });
+
+        // The same by constants, as D3D9 has the counter for an index alone.
+        let row = c(19).counted();
+        let program = vertex_start()
+            .bare(LOOP, &[AL.read(), int(3).read()])
+            .op(ADD, r(0).write(0b0011), &[r(0).read(), row])
+            .op(MOV, r(0).write(0b0100), &[row.swizzled([0; 4])])
+            .bare(ENDLOOP, &[]);
+        run_in_vertex(
+            &name,
+            &program,
+            &inputs,
+            [rows / 2.0, rows, last + 3.0, 0.0],
+        );
     }
 }
 
@@ -404,20 +435,23 @@ fn a_loop_sums_relative_constants_beside_definitions() {
     let mut inputs = inputs();
     inputs.ints[3] = [4, -1, 2, 0];
     for definitions in 0..4_u8 {
-        let program = (0..definitions).fold(start(), |program, at| {
-            program.define(4 + u32::from(at), [f32::from(at), -0.5, 1.0, 0.0])
-        });
-        let program = program
-            .bare(LOOP, &[AL.read(), int(3).read()])
-            .op(
-                ADD,
-                r(0).write(0b0011),
-                &[c(20).relative(AL, 0), r(0).swizzle([3, 1, 3, 3])],
-            )
-            .bare(ENDLOOP, &[]);
+        let looped = |start| {
+            let program = (0..definitions).fold(start, |program: Program, at| {
+                program.define(4 + u32::from(at), [f32::from(at), -0.5, 1.0, 0.0])
+            });
+            let sources = [c(20).counted(), r(0).swizzle([3, 1, 3, 3])];
+            program
+                .bare(LOOP, &[AL.read(), int(3).read()])
+                .op(ADD, r(0).write(0b0011), &sources)
+                .bare(ENDLOOP, &[])
+        };
         // The rows are 19, 21, 23 and 25, which start with 3, 5, 7, 9 and their doubles.
         let name = format!("{definitions} definitions");
-        run(&name, &program, &inputs, 1, |_| (0, [9.0, 48.0, 0.0, 0.0]));
+        let expected = [9.0, 48.0, 0.0, 0.0];
+        refused(NO_RELATIVE_CONSTANT, || {
+            run(&name, &looped(start()), &inputs, 1, |_| (0, expected));
+        });
+        run_in_vertex(&name, &looped(vertex_start()), &inputs, expected);
     }
 }
 
@@ -508,9 +542,9 @@ fn a_side_in_a_loop_reads_by_the_counter() {
         .define(18, [0.5, 0.25, 0.125, 0.0])
         .bare(LOOP, &[AL.read(), int(3).read()])
         .bare(IFC | LESS, &[v(0).lane(0), c(0).lane(0)])
-        .op(ADD, r(0).all(), &[r(0).read(), c(16).relative(AL, 0)])
+        .op(ADD, r(0).all(), &[r(0).read(), c(16).counted()])
         .bare(ELSE, &[])
-        .op(ADD, r(0).all(), &[r(0).read(), c(17).relative(AL, 0)])
+        .op(ADD, r(0).all(), &[r(0).read(), c(17).counted()])
         .bare(ENDIF, &[])
         .bare(ENDLOOP, &[]);
     // The rows 16, 18 and 20 against 17, 19 and 21.
@@ -533,9 +567,11 @@ fn a_loop_takes_the_lanes_its_operand_names() {
         .op(ADD, r(0).write(1), &[r(0).read(), c(1).read()])
         .op(ADD, r(0).write(2), &[r(0).read(), AL.read()])
         .bare(ENDLOOP, &[]);
-    let comparison = draw_open("lanes", &program, &inputs);
-    let taken = check("lanes", &comparison.air, |_| (0, [2.0, 13.0, 0.0, 0.0]));
-    assert_eq!(taken, 1);
+    refused("must specify default swizzle", || {
+        let comparison = draw_open("lanes", &program, &inputs);
+        let taken = check("lanes", &comparison.air, |_| (0, [2.0, 13.0, 0.0, 0.0]));
+        assert_eq!(taken, 1);
+    });
 }
 
 /// A condition that is no flag holds for every number but zero.
@@ -551,9 +587,11 @@ fn a_number_as_condition_holds_unless_it_is_zero() {
         (not(c(0).lane(0)), true),
     ] {
         let program = choice(start(), IF, &sources);
-        let comparison = draw_open("number", &program, &inputs());
-        let taken = check("number", &comparison.air, |_| chosen(holds));
-        assert_eq!(taken, 1 << u32::from(holds));
+        refused("if requires parameter", || {
+            let comparison = draw_open("number", &program, &inputs());
+            let taken = check("number", &comparison.air, |_| chosen(holds));
+            assert_eq!(taken, 1 << u32::from(holds));
+        });
     }
 }
 
@@ -607,19 +645,25 @@ fn an_address_nothing_wrote_is_zero() {
 fn a_loop_reads_definitions_by_its_counter() {
     let mut inputs = inputs();
     inputs.ints[3] = [4, -1, 2, 0];
-    let program = start()
-        .define(19, [40.0, 100.0, 0.0, 0.0])
-        .define(25, [50.0, 200.0, 0.0, 0.0])
-        .bare(LOOP, &[AL.read(), int(3).read()])
-        .op(
-            ADD,
-            r(0).write(0b0011),
-            &[c(20).relative(AL, 0), r(0).swizzle([3, 1, 3, 3])],
-        )
-        .bare(ENDLOOP, &[]);
-    run("definitions", &program, &inputs, 1, |_| {
-        (0, [50.0, 324.0, 0.0, 0.0])
+    let looped = |start: Program| {
+        start
+            .define(19, [40.0, 100.0, 0.0, 0.0])
+            .define(25, [50.0, 200.0, 0.0, 0.0])
+            .bare(LOOP, &[AL.read(), int(3).read()])
+            .op(
+                ADD,
+                r(0).write(0b0011),
+                &[c(20).counted(), r(0).swizzle([3, 1, 3, 3])],
+            )
+            .bare(ENDLOOP, &[])
+    };
+    let expected = [50.0, 324.0, 0.0, 0.0];
+    refused(NO_RELATIVE_CONSTANT, || {
+        run("definitions", &looped(start()), &inputs, 1, |_| {
+            (0, expected)
+        });
     });
+    run_in_vertex("definitions", &looped(vertex_start()), &inputs, expected);
 }
 
 /// A read finds the innermost `loop`, not a `rep`, and the outer one again behind it.
@@ -629,20 +673,32 @@ fn nested_loops_have_counters_of_their_own() {
     inputs.ints[3] = [3, 1, 1, 0];
     inputs.ints[4] = [2, 10, 5, 0];
     inputs.ints[5] = [2, 0, 0, 0];
-    let add = |program: Program, lanes: u32| {
-        program.op(ADD, r(0).write(lanes), &[r(0).read(), AL.read()])
+    let looped = |start: Program, counter: Src| {
+        let add = |program: Program, lanes: u32| {
+            program.op(ADD, r(0).write(lanes), &[r(0).read(), counter])
+        };
+        let program = add(start.bare(LOOP, &[AL.read(), int(3).read()]), 0b0001)
+            .bare(LOOP, &[AL.read(), int(4).read()]);
+        let program = add(program, 0b0010)
+            .bare(ENDLOOP, &[])
+            .bare(REP, &[int(5).read()]);
+        let program = add(program, 0b0100).bare(ENDREP, &[]);
+        add(program, 0b1000).bare(ENDLOOP, &[])
     };
-    let program = add(start().bare(LOOP, &[AL.read(), int(3).read()]), 0b0001)
-        .bare(LOOP, &[AL.read(), int(4).read()]);
-    let program = add(program, 0b0010)
-        .bare(ENDLOOP, &[])
-        .bare(REP, &[int(5).read()]);
-    let program = add(program, 0b0100).bare(ENDREP, &[]);
-    let program = add(program, 0b1000).bare(ENDLOOP, &[]);
     // The outer counter is 1, 2, 3 and the inner one 10, 15 in each round.
-    run("counters", &program, &inputs, 1, |_| {
-        (0, [6.0, 75.0, 12.0, 6.0])
+    let expected = [6.0, 75.0, 12.0, 6.0];
+    refused("Invalid reg type", || {
+        let program = looped(start(), AL.read());
+        run("counters", &program, &inputs, 1, |_| (0, expected));
     });
+    // Row 16 + n starts with n.
+    let counter = c(16).counted().swizzled([0; 4]);
+    run_in_vertex(
+        "counters",
+        &looped(vertex_start(), counter),
+        &inputs,
+        expected,
+    );
 }
 
 /// `v[aL]`, which the MSL emitter refuses, against the inputs by name.
@@ -650,7 +706,7 @@ fn nested_loops_have_counters_of_their_own() {
 fn the_loop_counter_selects_an_input() {
     let relative = start()
         .bare(LOOP, &[AL.read(), int(3).read()])
-        .op(ADD, r(0).all(), &[r(0).read(), v(1).relative(AL, 0)])
+        .op(ADD, r(0).all(), &[r(0).read(), v(1).counted()])
         .bare(ENDLOOP, &[])
         .op(MOV, oc(0).all(), &[r(0).read()]);
     let named = start().op(ADD, r(0).all(), &[v(1).read(), v(2).read()]).op(
@@ -685,7 +741,7 @@ fn the_loop_counter_selects_an_input_behind_a_gap() {
         let relative = start
             .clone()
             .bare(LOOP, &[AL.read(), int(3).read()])
-            .op(MOV, r(0).all(), &[v(0).relative(AL, 0)])
+            .op(MOV, r(0).all(), &[v(0).counted()])
             .bare(ENDLOOP, &[])
             .op(MOV, oc(0).all(), &[r(0).read()]);
         let source = match u32::try_from(at) {
@@ -717,8 +773,8 @@ fn a_sum_that_can_overflow_does_not_promise_otherwise() {
     let mut emitter = Emitter::new();
     let looped = start()
         .bare(LOOP, &[AL.read(), int(3).read()])
-        .op(ADD, r(0).all(), &[r(0).read(), c(20).relative(AL, 0)])
-        .op(ADD, r(0).all(), &[r(0).read(), v(1).relative(AL, 0)])
+        .op(ADD, r(0).all(), &[r(0).read(), c(20).counted()])
+        .op(ADD, r(0).all(), &[r(0).read(), v(1).counted()])
         .bare(ENDLOOP, &[])
         .op(MOV, oc(0).all(), &[r(0).read()])
         .parse();
@@ -945,16 +1001,27 @@ fn samples_in_a_branch_give_what_the_twin_samples() {
     let negative = [v(0).lane(0), c(0).lane(0)];
     let given = [boolean(0).read()];
     for (name, opcode, sources) in [("if b0", IF, &given[..]), ("ifc", IFC | LESS, &negative)] {
-        for sample in [TEXLD, TEXLDL] {
+        // A condition of the pixel allows no slope of a temporary, so no `texld` either.
+        let slopes = (opcode != IF).then_some("cannot be used inside dynamic conditional");
+        for (sample, has_slope, refusal) in [
+            (TEXLD, true, slopes),
+            (TEXLDL, true, slopes),
+            (TEXLDL, false, None),
+        ] {
             for kills in [false, true] {
                 let mut program = scene.clone().bare(opcode, sources);
                 if kills {
                     program = program.op(TEXKILL, v(1).write(1), &[]);
                 }
+                program = program.op(sample, r(0).all(), &[r(3).read(), s(0).read()]);
+                if has_slope {
+                    program = program.op(DSX, r(1).all(), &[r(0).read()]).op(
+                        ADD,
+                        r(0).all(),
+                        &[r(0).read(), r(1).read()],
+                    );
+                }
                 let program = program
-                    .op(sample, r(0).all(), &[r(3).read(), s(0).read()])
-                    .op(DSX, r(1).all(), &[r(0).read()])
-                    .op(ADD, r(0).all(), &[r(0).read(), r(1).read()])
                     .bare(ELSE, &[])
                     .op(sample, r(0).all(), &[r(4).read(), s(0).read()])
                     .bare(ENDIF, &[])
@@ -963,9 +1030,11 @@ fn samples_in_a_branch_give_what_the_twin_samples() {
                     .op(sample, r(2).all(), &[r(1).read(), s(0).read()])
                     .op(ADD, r(0).all(), &[r(0).read(), r(2).read()])
                     .bare(ENDREP, &[]);
-                let name = format!("{name}, {sample}, texkill {kills}");
-                let comparison = draw(&name, &program, &inputs);
-                assert_agreement(&comparison, &name);
+                let name = format!("{name}, {sample}, slope {has_slope}, texkill {kills}");
+                refused(refusal, || {
+                    let comparison = draw(&name, &program, &inputs);
+                    assert_agreement(&comparison, &name);
+                });
             }
         }
     }

@@ -83,6 +83,8 @@ pub struct Judgement {
     pub judged: usize,
     /// Numbers and pixels that are open.
     pub open: usize,
+    /// Numbers the devices of Windows do not agree on, or do not show.
+    pub apart: usize,
     /// What differs, the first first, and at most once per output.
     pub failures: Vec<Failure>,
 }
@@ -116,6 +118,7 @@ impl Judgement {
             return self.fail(coverage(place()), &format!("not drawn, not {expected:?}"));
         }
         for (lane, (expected, result)) in expected.into_iter().zip(result).enumerate() {
+            self.apart += usize::from(is_apart(result));
             let place = || {
                 let Place { output, spot } = place();
                 let output = format!("{output} lane {lane}");
@@ -129,7 +132,9 @@ impl Judgement {
     fn left_alone(&mut self, place: &impl Fn() -> Place, result: [f32; 4]) {
         if is_clear(result) {
             self.judged += 1;
-        } else if !result.into_iter().any(is_apart) {
+        } else if result.into_iter().any(is_apart) {
+            self.apart += 1;
+        } else {
             self.fail(
                 coverage(place()),
                 &format!("{result:?} in a pixel to leave alone"),
@@ -157,11 +162,16 @@ impl Judgement {
     /// Fail unless every number is within its bound and at least one in four has a tight one.
     pub fn assert(&self, name: &str) {
         assert!(self.failures.is_empty(), "{name}: {:#?}", self.texts());
-        let Self { judged, open, .. } = self;
-        assert!(self.says_enough(), "{name}: {judged} judged, {open} open");
-        if *judged == 0 {
-            println!("NOT JUDGED: {name}");
-        }
+        let Self {
+            judged,
+            open,
+            apart,
+            ..
+        } = self;
+        // On Windows more is open, and the job there counts what is judged.
+        let is_enough = IS_MICROSOFT || self.says_enough();
+        assert!(is_enough, "{name}: {judged} judged, {open} open");
+        note(name, *judged, *apart);
     }
 }
 
@@ -429,13 +439,16 @@ impl Call<'_> {
             };
             let first = at % POINT_FIELD % COLUMNS * COLORS;
             for (target, pixels) in pixels[..COLORS].iter().enumerate() {
+                let number = first + target;
                 match owner {
+                    // The devices show no points, and what lies between is not theirs.
+                    Owner::Nothing | Owner::Open if IS_MICROSOFT => {}
+                    Owner::Vertex(_) if IS_MICROSOFT && number >= names.len() => {}
                     Owner::Nothing => {
                         judgement.left_alone(&|| place("the points", "no vertex"), pixels[at]);
                     }
                     Owner::Open => judgement.open += 1,
                     Owner::Vertex(vertex) => {
-                        let number = first + target;
                         let varying = vertices[vertex].varyings.get(number);
                         let name = names.get(number).copied().unwrap_or("nothing");
                         let place = || place(name, &format!("vertex {vertex}"));
@@ -796,6 +809,16 @@ fn covered(placed: &Placed) -> Option<Vec<(usize, usize, bool)>> {
         columns.map(move |&(column, is_column)| (column, line, is_column && is_line && is_certain))
     });
     Some(pairs.collect())
+}
+
+/// Say on Windows how many numbers of a draw the devices judged and how many they leave apart.
+///
+/// The job there counts the lines.
+pub fn note(name: &str, judged: usize, apart: usize) {
+    if IS_MICROSOFT {
+        let word = if judged > 0 { "COMPARED" } else { "NOT JUDGED" };
+        println!("{word}: {name}: {judged} judged, {apart} apart");
+    }
 }
 
 /// Fail unless the pixels are what D3D9 defines for a pixel shader.

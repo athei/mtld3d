@@ -7,7 +7,7 @@
 use super::{
     super::{
         arithmetic::Options,
-        number::{Number, Row, ZERO_ROW, dot_by, xyz},
+        number::{Number, Row, Truth, ZERO_ROW, dot_by, xyz},
         textures::Level,
     },
     Fate, Machine, Mask, Registers, has,
@@ -166,14 +166,27 @@ impl Machine<'_> {
             }
             Opcode::TexDp3 => [self.product(index, instruction); 4],
             Opcode::Bem => self.moved(stage, read(0), read(1)),
-            Opcode::TexM3x3 => self.place(index, instruction),
+            Opcode::TexM3x3 => self.place(index, instruction, true),
             _ => {
                 let slot = (self.constants.slots)(stage);
-                let quad = self.across(index, live == self.all(), |index| {
-                    self.place(index, instruction)
-                });
-                let level = Level::Implicit(quad, Number::ZERO);
-                let texel = slot.sample(self.place(index, instruction), &level);
+                let sample = |is_divided| {
+                    let place = |index| self.place(index, instruction, is_divided);
+                    let quad = self.across(index, live == self.all(), place);
+                    slot.sample(place(index), &Level::Implicit(quad, Number::ZERO))
+                };
+                let mut texel = sample(true);
+                // See `reflection-without-length`.
+                let is_reflection = matches!(
+                    instruction.opcode,
+                    Opcode::TexM3x3Spec | Opcode::TexM3x3VSpec
+                );
+                if is_reflection && self.rules.options.contains(Options::EXCEPTIONS) {
+                    let mut others = sample(false).into_iter();
+                    texel = texel.map(|lane| {
+                        let other = others.next().expect("four lanes");
+                        Truth::Open.choose(lane, other)
+                    });
+                }
                 if instruction.opcode != Opcode::TexBemL {
                     return texel;
                 }
@@ -203,7 +216,10 @@ impl Machine<'_> {
     }
 
     /// Where an instruction samples, or the vector `texm3x3` returns.
-    fn place(&self, index: usize, instruction: &Instruction) -> Row {
+    ///
+    /// A reflection comes as the text has it if it `is_divided`, or as long as
+    /// the devices leave it.
+    fn place(&self, index: usize, instruction: &Instruction, is_divided: bool) -> Row {
         let zero = Number::ZERO;
         let operand = |at: usize| {
             let operand = instruction.srcs.get(at);
@@ -242,7 +258,12 @@ impl Machine<'_> {
                         return [x, y, z, Number::ONE];
                     }
                 };
-                reflected(normal, eye, self.keeps_zero())
+                let [x, y, z, w] = reflected(normal, eye, self.keeps_zero());
+                if is_divided {
+                    return [x, y, z, w];
+                }
+                let square = dot_by(normal, normal, self.keeps_zero());
+                [x * square, y * square, z * square, w]
             }
         }
     }

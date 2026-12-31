@@ -10,9 +10,12 @@
 //! with such a state has [`APART`] in every lane. The same holds for the depth
 //! and for the shaders the table of exceptions keeps off the devices.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+};
 
-use device::{Answer, Device, Draw};
+use device::{Answer, Device, Draw, REFUSED};
 use shaders::{
     Measured, Placed, VERTEX_FLOATS, declared_as_bound, feeding, measuring, placed, showing,
 };
@@ -20,7 +23,10 @@ use shaders::{
 use super::{
     super::{
         image::{CLEAR, Image, number},
-        reference::{self, exceptions::of_shader},
+        reference::{
+            self,
+            exceptions::{crashes_warp, misleads_warp, of_shader},
+        },
     },
     APART, COLORS, Comparison, Inputs, PIXEL_SIZE, PixelShader, Pixels, Probe, SLOTS, VertexShader,
     image,
@@ -43,6 +49,9 @@ pub const IS_MICROSOFT: bool = true;
 
 /// Pixels of a target, and vertices of a draw of points, each of which has one.
 const PLACES: usize = PIXEL_SIZE * PIXEL_SIZE;
+
+/// Why a draw is left out whose state D3D9 keeps apart from the shader.
+const OUTSIDE: &str = "a state D3D9 has outside the shader";
 
 /// The targets of a draw, a list of pixels each.
 type Targets = Vec<Vec<[f32; 4]>>;
@@ -68,6 +77,23 @@ pub const fn drawable_key((_, _, kinds): (u16, u8, VsSamplerKinds)) -> (u16, u8,
     (u16::MAX, 0, kinds)
 }
 
+/// Draw what D3D9 has no such shader for, and fail unless a device refuses it with this text.
+///
+/// Every other shader a device refuses fails its test, so a test with one that
+/// goes beyond D3D9 on purpose says so here. Without a text this only draws.
+pub fn refused<'a>(part: impl Into<Option<&'a str>>, draw: impl FnOnce()) {
+    let Some(part) = part.into() else {
+        return draw();
+    };
+    let Err(payload) = catch_unwind(AssertUnwindSafe(draw)) else {
+        panic!("the devices take a shader that was to be refused for: {part}");
+    };
+    let text = payload.downcast_ref::<String>().map_or("", String::as_str);
+    if !text.starts_with(REFUSED) || !text.contains(part) {
+        resume_unwind(payload);
+    }
+}
+
 /// The pixels of a shader as both results of a comparison.
 pub fn compare_pixel(
     emitter: &mut Emitter,
@@ -75,7 +101,8 @@ pub fn compare_pixel(
     variant: VariantKey,
     inputs: &Inputs,
 ) -> Result<Comparison, AirError> {
-    let air = draw_pixel(emitter, program, variant, inputs)?;
+    let devices = Devices::of(program, true);
+    let air = draw_pixel_on(&devices, emitter, program, variant, inputs)?;
     let msl = air.clone();
     Ok(Comparison { air, msl })
 }
@@ -97,8 +124,19 @@ pub fn draw_pixel(
     variant: VariantKey,
     inputs: &Inputs,
 ) -> Result<Pixels, AirError> {
+    let devices = Devices::of(program, false);
+    draw_pixel_on(&devices, emitter, program, variant, inputs)
+}
+
+fn draw_pixel_on(
+    devices: &Devices,
+    emitter: &mut Emitter,
+    program: &DxsoProgram,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Result<Pixels, AirError> {
     PixelShader::Program(program).air(emitter, variant)?;
-    let mut pixels = pixels_of(program, variant, inputs).unwrap_or_else(|reason| {
+    let mut pixels = pixels_of(devices, program, variant, inputs).unwrap_or_else(|reason| {
         println!("NOT DRAWN: {reason}");
         vec![vec![[APART; 4]; PLACES]; COLORS]
     });
@@ -107,10 +145,11 @@ pub fn draw_pixel(
 }
 
 fn pixels_of(
+    devices: &Devices,
     program: &DxsoProgram,
     variant: VariantKey,
     inputs: &Inputs,
-) -> Result<Targets, String> {
+) -> Result<Targets, &'static str> {
     let written = program.color_out_mask() & (variant.color_out_mask | 1);
     let varyings = PixelShader::Program(program).varyings(variant);
     let is_sprite = variant.flags.contains(VariantFlags::POINT_SPRITE);
@@ -140,20 +179,19 @@ fn pixels_of(
         inputs,
     };
     // Refusals of shaders whose state is not drawn count too.
-    let devices = Devices::new();
-    devices.accept(&draw)?;
+    devices.accept(&draw);
     // A sprite is drawn as triangles.
     let as_triangles = VariantKey {
         flags: variant.flags - VariantFlags::POINT_SPRITE,
         ..variant
     };
     if drawable_variant(variant) != as_triangles {
-        return Err("a state D3D9 has outside the shader".to_owned());
+        return Err(OUTSIDE);
     }
     if let Some(exception) = of_shader(program, inputs) {
-        return Err(exception.name.to_owned());
+        return Err(exception.name);
     }
-    let mut targets = devices.draw(&draw)?;
+    let mut targets = devices.draw(&draw);
     let hidden = targets.iter_mut().enumerate();
     for (_, target) in hidden.filter(|(index, _)| written & (1 << index) == 0) {
         target.fill([CLEAR; 4]);
@@ -168,7 +206,8 @@ pub fn compare_vertex(
     key: (u16, u8, VsSamplerKinds),
     inputs: &Inputs,
 ) -> Result<Comparison, AirError> {
-    let air = draw_vertex(emitter, &VertexShader::Program(program, key), inputs)?;
+    let devices = Devices::of(program, true);
+    let air = draw_vertex_on(&devices, emitter, (program, key), inputs)?;
     let msl = air.clone();
     Ok(Comparison { air, msl })
 }
@@ -182,11 +221,22 @@ pub fn draw_vertex(
     shader: &VertexShader<'_>,
     inputs: &Inputs,
 ) -> Result<Pixels, AirError> {
-    shader.air(emitter)?;
     let &VertexShader::Program(program, key) = shader else {
         panic!("the fixed-function pipeline is not drawn here");
     };
-    let shown = varyings_of(program, key, inputs).unwrap_or_else(|reason| {
+    let devices = Devices::of(program, false);
+    draw_vertex_on(&devices, emitter, (program, key), inputs)
+}
+
+fn draw_vertex_on(
+    devices: &Devices,
+    emitter: &mut Emitter,
+    (program, key): (&DxsoProgram, (u16, u8, VsSamplerKinds)),
+    inputs: &Inputs,
+) -> Result<Pixels, AirError> {
+    let shader = VertexShader::Program(program, key);
+    shader.air(emitter)?;
+    let shown = varyings_of(devices, program, key, inputs).unwrap_or_else(|reason| {
         println!("NOT DRAWN: {reason}");
         BTreeMap::new()
     });
@@ -209,7 +259,8 @@ pub fn draw_vertex(
 /// The outer list has one entry per coordinate.
 pub fn coordinates(program: &DxsoProgram, inputs: &Inputs, count: usize) -> Vec<Vec<[f32; 4]>> {
     let key = (u16::MAX, 0, VsSamplerKinds::default());
-    let mut shown = varyings_of(program, key, inputs).unwrap_or_else(|reason| {
+    let devices = Devices::of(program, true);
+    let mut shown = varyings_of(&devices, program, key, inputs).unwrap_or_else(|reason| {
         println!("NOT DRAWN: {reason}");
         BTreeMap::new()
     });
@@ -222,10 +273,11 @@ pub fn coordinates(program: &DxsoProgram, inputs: &Inputs, count: usize) -> Vec<
 
 /// What a vertex shader returns for every vertex, by the names of the varyings.
 fn varyings_of(
+    devices: &Devices,
     program: &DxsoProgram,
     key: (u16, u8, VsSamplerKinds),
     inputs: &Inputs,
-) -> Result<BTreeMap<String, Vec<[f32; 4]>>, String> {
+) -> Result<BTreeMap<String, Vec<[f32; 4]>>, &'static str> {
     let (provided, _, kinds) = key;
     let Placed {
         shader,
@@ -239,7 +291,6 @@ fn varyings_of(
     };
     let is_plain = !kinds.lod_table && !program.declarations.iter().any(is_missing);
     let exception = of_shader(program, inputs);
-    let devices = Devices::new();
     let mut result = BTreeMap::new();
     for stage in showing(program) {
         let draw = Draw {
@@ -255,14 +306,14 @@ fn varyings_of(
             }),
             inputs,
         };
-        devices.accept(&draw)?;
+        devices.accept(&draw);
         if !is_plain {
-            return Err("a state D3D9 has outside the shader".to_owned());
+            return Err(OUTSIDE);
         }
         if let Some(exception) = exception {
-            return Err(exception.name.to_owned());
+            return Err(exception.name);
         }
-        stage.name(devices.draw(&draw)?, &mut result);
+        stage.name(devices.draw(&draw), &mut result);
     }
     Ok(result)
 }
@@ -277,9 +328,10 @@ impl Probe {
             .shown()
             .map(|name| (name.to_owned(), vec![[APART; 4]; PLACES]))
             .collect();
+        let is_sprite = variant.flags.contains(VariantFlags::POINT_SPRITE);
         let devices = Devices::new();
         for Measured { stage, program } in measuring(program.major, &varyings) {
-            let feed = feeding(&program, &varyings, inputs, false);
+            let feed = feeding(&program, &varyings, inputs, is_sprite);
             let draw = Draw {
                 vertex: &feed.shader,
                 pixel: &stage.shader,
@@ -291,10 +343,8 @@ impl Probe {
                 images: [Image::Varied; SLOTS],
                 inputs,
             };
-            match devices.accept(&draw).and_then(|()| devices.draw(&draw)) {
-                Ok(targets) => stage.name(targets, &mut result),
-                Err(reason) => println!("NOT MEASURED: {reason}"),
-            }
+            devices.accept(&draw);
+            stage.name(devices.draw(&draw), &mut result);
         }
         // The emitters see the centre of a pixel at half a pixel.
         let centers = (0..PLACES).map(|at| {
@@ -302,59 +352,93 @@ impl Probe {
             [x + 0.5, y + 0.5, APART, APART]
         });
         result.insert("position".to_owned(), centers.collect());
+        if is_sprite {
+            // The two triangles of a sprite are as large as the target.
+            let size = number(PIXEL_SIZE);
+            let spots = (0..PLACES).map(|at| {
+                let [x, y] = [at % PIXEL_SIZE, at / PIXEL_SIZE].map(number);
+                [(x + 0.5) / size, (y + 0.5) / size, 0.0, 0.0]
+            });
+            result.insert("spot".to_owned(), spots.collect());
+        }
         Self(result)
     }
 }
 
 /// WARP and the reference rasterizer.
 pub struct Devices {
-    warp: Device,
-    /// `None` where the Windows has none; every lane is [`APART`] then.
-    reference: Option<Device>,
+    /// `None` for a shader only the other one can draw.
+    warp: Option<Device>,
+    reference: Device,
 }
 
 impl Devices {
+    /// Both devices. Without the second nothing can be judged, so its absence fails the test.
     pub fn new() -> Self {
         let reference = Device::reference();
-        if let Err(error) = &reference {
-            println!("::warning::no reference rasterizer, nothing is judged: {error}");
-        }
+        let reference = reference
+            .unwrap_or_else(|error| panic!("this Windows has no reference rasterizer: {error}"));
         Self {
-            warp: Device::warp(),
-            reference: reference.ok(),
+            warp: Some(Device::warp()),
+            reference,
         }
+    }
+
+    /// The devices that judge a shader, one that is `written` for its instructions or a random one.
+    fn of(program: &DxsoProgram, is_written: bool) -> Self {
+        let devices = Self::new();
+        let is_left_out = crashes_warp(program) || is_written && misleads_warp(program);
+        let warp = devices.warp.filter(|_| !is_left_out);
+        Self { warp, ..devices }
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Device> {
+        self.warp.iter().chain(std::iter::once(&self.reference))
     }
 
     /// Fail with the reason unless both devices take a shader.
     pub fn accept_shader(&self, is_vertex: bool, tokens: &[u32]) -> Result<(), String> {
-        for device in std::iter::once(&self.warp).chain(&self.reference) {
+        for device in self.all() {
             device.accept_shader(is_vertex, tokens)?;
         }
         Ok(())
     }
 
-    /// Fail with the reason unless both devices take the shaders of a draw.
-    fn accept(&self, draw: &Draw<'_>) -> Result<(), String> {
-        for device in std::iter::once(&self.warp).chain(&self.reference) {
-            device.accept(draw)?;
+    /// Fail the test unless both devices take the shaders of a draw.
+    fn accept(&self, draw: &Draw<'_>) {
+        for device in self.all() {
+            if let Err(reason) = device.accept(draw) {
+                panic!("{reason}");
+            }
         }
-        Ok(())
     }
 
     /// The targets, with [`APART`] in the lanes the devices do not agree on.
-    fn draw(&self, draw: &Draw<'_>) -> Result<Targets, String> {
-        let Answer(mut result) = self.warp.draw(draw)?;
-        let Some(reference) = &self.reference else {
-            return Ok(vec![vec![[APART; 4]; PLACES]; COLORS]);
+    ///
+    /// A device that fails to draw a shader it took fails the test.
+    fn draw(&self, draw: &Draw<'_>) -> Targets {
+        let drawn = |device: &Device| {
+            let Answer(targets) = device.draw(draw).unwrap_or_else(|error| panic!("{error}"));
+            targets
         };
-        let Answer(other) = reference.draw(draw)?;
+        let other = drawn(&self.reference);
+        let Some(warp) = &self.warp else {
+            return other;
+        };
+        let mut result = drawn(warp);
+        let [mut count, mut different] = [0; 2];
         let lanes = result.iter_mut().flatten().flatten();
         for (lane, other) in lanes.zip(other.iter().flatten().flatten()) {
+            count += 1;
             if !is_same(*lane, *other) {
                 *lane = APART;
+                different += 1;
             }
         }
-        Ok(result)
+        if different > 0 {
+            println!("DIFFERENT: {different} of {count} numbers of a draw");
+        }
+        result
     }
 }
 

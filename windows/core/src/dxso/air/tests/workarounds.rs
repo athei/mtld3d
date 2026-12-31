@@ -22,6 +22,7 @@ use super::{
         POW, Program, REP, Reg, SETP, SGE, SLT, Src, TEXKILL, TEXLD, TEXLDD, a, boolean, c, int,
         oc, ot, r, raster, s, v,
     },
+    reference::note,
     scene::{self, Inputs, is_apart, is_close},
 };
 use crate::dxso::{DeclUsage, TextureType, VariantFlags};
@@ -676,10 +677,8 @@ fn check(shader: &Shader, case: &Case) -> Result<(), String> {
     let results = drawn(shader, case);
     let compared = results.iter().take(case.expected.len());
     let lanes = compared.flatten().flatten();
-    let apart = lanes.filter(|&&lane| is_apart(lane)).count();
-    if apart > 0 {
-        println!("NOT JUDGED: {apart} lanes of a workaround");
-    }
+    let (apart, judged): (Vec<f32>, Vec<f32>) = lanes.partition(|&&lane| is_apart(lane));
+    note("a workaround", judged.len(), apart.len());
     for (number, (drawn, expected)) in results.iter().zip(&case.expected).enumerate() {
         for (place, (drawn, expected)) in drawn.iter().zip(expected).enumerate() {
             let is_right = drawn.iter().zip(expected).all(|(&drawn, &expected)| {

@@ -118,8 +118,13 @@ pub fn feeding(
             .op(MOV, r(0).all(), &[c(SPRITE[0]).read()]);
     }
     let sprite = [v(0).read(), r(0).read(), c(SPRITE[1]).read()];
+    // The place within the point replaces the eight coordinates of the fixed-function pipeline.
+    let is_replaced = |name: &str| {
+        let index = name.strip_prefix("texcoord").map(str::parse::<u32>);
+        is_sprite && index.is_some_and(|index| index.is_ok_and(|index| index < 8))
+    };
     let fed = |shader: Program, name: &str, to: Dst| {
-        if is_sprite && name.starts_with("texcoord") {
+        if is_replaced(name) {
             shader.op(MAD, to, &sprite)
         } else {
             shader.op(ADD, to, &source(name))

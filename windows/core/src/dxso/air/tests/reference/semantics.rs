@@ -43,9 +43,22 @@ fn groups() -> Vec<Vec<(DeclUsage, u32)>> {
         let all: Vec<_> = (u32::from(has_own_meaning)..INDICES)
             .map(|index| (usage, index))
             .collect();
-        all.chunks(TOGETHER).map(<[_]>::to_vec).collect::<Vec<_>>()
+        // D3D9 refuses the first transformed position, so it stays alone.
+        let (alone, others) = all.split_at(usize::from(usage == DeclUsage::PositionT));
+        let groups = alone.chunks(1).chain(others.chunks(TOGETHER));
+        groups.map(<[_]>::to_vec).collect::<Vec<_>>()
     };
     USAGES.into_iter().flat_map(of_usage).collect()
+}
+
+/// What D3D9 says to a vertex shader that returns these semantics.
+const fn refusal(group: &[(DeclUsage, u32)]) -> Option<&'static str> {
+    match group {
+        [(DeclUsage::TessFactor, _), ..] => Some("'tessfactor'"),
+        [(DeclUsage::PositionT, 0), ..] => Some("positiont0"),
+        [(DeclUsage::Sample, _), ..] => Some("'sample'"),
+        _ => None,
+    }
 }
 
 #[test]
@@ -68,9 +81,11 @@ fn a_pixel_shader_reads_every_semantic() {
         });
         let program = program.parse();
         let name = format!("{group:?}");
-        let pixels = scene::draw_pixel(&mut emitter, &program, variant, &inputs);
-        let pixels = pixels.unwrap_or_else(|error| panic!("{name}: {error:?}"));
-        assert_pixels(&name, &program, variant, &inputs, &pixels);
+        scene::refused(refusal(&group), || {
+            let pixels = scene::draw_pixel(&mut emitter, &program, variant, &inputs);
+            let pixels = pixels.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert_pixels(&name, &program, variant, &inputs, &pixels);
+        });
     }
 }
 
@@ -93,8 +108,10 @@ fn a_vertex_shader_reads_and_returns_every_semantic() {
             });
         let program = program.parse();
         let name = format!("{group:?}");
-        let result = scene::compare_vertex(&mut Emitter::new(), &program, key, &inputs);
-        let drawn = result.unwrap_or_else(|error| panic!("{name}: {error:?}"));
-        assert_vertices(&name, &program, key, &inputs, &drawn.air);
+        scene::refused(refusal(&group), || {
+            let result = scene::compare_vertex(&mut Emitter::new(), &program, key, &inputs);
+            let drawn = result.unwrap_or_else(|error| panic!("{name}: {error:?}"));
+            assert_vertices(&name, &program, key, &inputs, &drawn.air);
+        });
     }
 }

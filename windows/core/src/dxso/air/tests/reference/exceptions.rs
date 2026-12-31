@@ -16,14 +16,16 @@
 //! What AIR computes otherwise than the MSL emitter is in
 //! `tests/differences.rs`.
 
+use std::collections::BTreeSet;
+
 use super::{
     super::scene::Inputs,
-    arithmetic::{LARGE, Rules},
+    arithmetic::LARGE,
     number::{Number, Row, Truth},
 };
 use crate::dxso::{
-    DxsoProgram, RegKind,
-    ir::{InstrFlags, Instruction, SrcOperand, Swizzle},
+    Declaration, DxsoProgram, RegKind, ShaderType,
+    ir::{DstOperand, InstrFlags, Instruction, Register, SrcOperand, Swizzle},
     opcode::Opcode,
 };
 
@@ -41,11 +43,18 @@ pub struct Exception {
 /// What the draws on the devices leave out for an exception.
 pub enum Reach {
     /// The results of the instructions it holds for.
-    Instruction(fn(&Instruction, Rules) -> bool),
+    Instruction(fn(&Instruction) -> bool),
     /// Some of the numbers an instruction computes, by its operands and its result.
     Numbers(fn(Opcode, &[Row], Row) -> Row),
     /// The whole shader.
     Shader(fn(&DxsoProgram, &Inputs) -> bool),
+    /// The whole shader on WARP, which crashes over it. The reference rasterizer draws it alone.
+    Crash(fn(&DxsoProgram) -> bool),
+    /// An instruction WARP computes against the text and the reference rasterizer by it.
+    ///
+    /// The other is right alone in a test that is written for the instruction.
+    /// A random shader can meet habits of both, so there both have to agree.
+    Habit(fn(&Instruction, u8) -> bool),
     /// Nothing: the devices differ from each other, or do not draw it here.
     Nothing,
 }
@@ -57,17 +66,13 @@ impl Exception {
 }
 
 /// Every exception: first those of both devices, then those of one.
-pub const TABLE: [Exception; 32] = [
+pub const TABLE: [Exception; 36] = [
     Exception::new(
         "reflection-without-length",
-        Reach::Instruction(|instruction, _| {
-            matches!(
-                instruction.opcode,
-                Opcode::TexM3x3Spec | Opcode::TexM3x3VSpec
-            )
-        }),
+        Reach::Nothing,
         "The text divides the reflected vector by N * N. Both devices leave that out, which a \
-         cube texture does not show. The text is kept.",
+         volume texture shows, and a cube texture in the level where N changes from pixel to \
+         pixel. The text is kept, and the interpreter leaves open what the two sample apart.",
     ),
     Exception::new(
         "slope-in-a-call-by-predicate",
@@ -109,6 +114,12 @@ pub const TABLE: [Exception; 32] = [
          gives one, the devices differ.",
     ),
     Exception::new(
+        "coordinate-divided-by-zero",
+        Reach::Nothing,
+        "`_dz` and `_dw` of ps_1_4 give one for a divisor of zero. Both devices give the largest \
+         number of the coordinate. The text is kept, and no shader drawn here has such a divisor.",
+    ),
+    Exception::new(
         "zero-times-infinity",
         Reach::Nothing,
         "D3D9 hardware gives zero, both devices no number. The interpreter leaves it open unless \
@@ -121,8 +132,9 @@ pub const TABLE: [Exception; 32] = [
     ),
     Exception::new(
         "relative-input",
-        Reach::Shader(has_relative_input),
-        "`vs_3_0` may read `v[aL]`. WARP refuses the shader or crashes.",
+        Reach::Crash(crashes_over_a_relative_input),
+        "`vs_3_0` may read `v[aL]`, which WARP refuses or crashes over. It crashes in ps_3_0 too \
+         if a register between the declared ones has no declaration.",
     ),
     Exception::new(
         "code-behind-a-break",
@@ -137,46 +149,68 @@ pub const TABLE: [Exception; 32] = [
     ),
     Exception::new(
         "luminance-in-model-1",
-        Reach::Instruction(|instruction, _| {
-            matches!(instruction.opcode, Opcode::TexBem | Opcode::TexBemL)
-        }),
+        Reach::Instruction(|instruction| instruction.opcode == Opcode::TexBemL),
         "`texbeml` multiplies the texel by scale and offset. The reference rasterizer limits the \
-         factor and keeps the alpha, WARP reads the offset alone. WARP leaves the bump matrix out \
-         of `texbem` too.",
+         factor and keeps the alpha, WARP reads the offset alone.",
+    ),
+    Exception::new(
+        "matrix-of-texbem",
+        Reach::Habit(|instruction, _| instruction.opcode == Opcode::TexBem),
+        "WARP leaves the bump matrix out of `texbem`.",
     ),
     Exception::new(
         "swizzle-of-lit-and-dst",
-        Reach::Instruction(|instruction, _| {
-            matches!(instruction.opcode, Opcode::Lit | Opcode::Dst)
-                && instruction.srcs.iter().any(is_swizzled)
+        Reach::Habit(|instruction, _| {
+            instruction.opcode == Opcode::Lit
+                || instruction.opcode == Opcode::Dst && instruction.srcs.iter().any(is_swizzled)
         }),
         "WARP reads the operands of `lit` and `dst` without their swizzle, and gives numbers \
          other than zero for an unlit `lit`.",
     ),
     Exception::new(
         "last-lane-of-a-coordinate",
-        Reach::Instruction(|instruction, rules| {
+        Reach::Habit(|instruction, major| {
             let shaped = InstrFlags::TEX_BIASED | InstrFlags::TEX_PROJECTED;
-            rules.major > 1
+            major > 1
                 && (instruction.opcode == Opcode::TexLdL || instruction.flags.intersects(shaped))
-                && instruction.srcs[0].swizzle.0[3] != 3
+                && has_other_last_lane(instruction)
+                && !is_swizzled(&instruction.srcs[1])
         }),
         "WARP takes the level of `texldl`, the bias of `texldb` and the divisor of `texldp` from \
          the last lane ahead of the swizzle.",
     ),
     Exception::new(
         "swizzle-of-a-vertex-sampler",
-        Reach::Instruction(|instruction, _| {
-            instruction.opcode == Opcode::TexLdL && is_swizzled(&instruction.srcs[1])
+        Reach::Instruction(|instruction| {
+            instruction.opcode == Opcode::TexLdL
+                && is_swizzled(&instruction.srcs[1])
+                && has_other_last_lane(instruction)
         }),
         "The reference rasterizer reads another texture where the sampler of a vertex `texldl` \
-         has a swizzle.",
+         has a swizzle. With another last lane of the coordinate WARP is wrong too.",
     ),
     Exception::new(
-        "size-of-a-predicate",
+        "size-under-a-predicate",
         Reach::Nothing,
-        "The reference rasterizer reads another register for an operand of `setp` with an \
-         absolute value.",
+        "The reference rasterizer reads another register for an operand with an absolute value, \
+         in `setp` and in an instruction under a predicate.",
+    ),
+    Exception::new(
+        "length-of-zero",
+        Reach::Nothing,
+        "The reference rasterizer gives no number for `nrm` of a vector without a length.",
+    ),
+    Exception::new(
+        "operands-of-bem",
+        Reach::Instruction(|instruction| {
+            let is_written = |to: &DstOperand| to.reg == instruction.srcs[1].reg;
+            instruction.opcode == Opcode::Bem
+                && is_swizzled(&instruction.srcs[0])
+                && instruction.dst.as_ref().is_some_and(is_written)
+        }),
+        "`bem` reads its operands before it writes. WARP reads the first without its swizzle. The \
+         reference rasterizer writes the first lane before it reads the second operand again. \
+         With both at once the two can take the same texel by chance.",
     ),
     Exception::new(
         "divisor-under-a-predicate",
@@ -206,8 +240,8 @@ pub const TABLE: [Exception; 32] = [
     Exception::new(
         "divided-coordinate-of-ps-1-4",
         Reach::Nothing,
-        "WARP and the reference rasterizer each have shaders with `_dz`, `_dw` or `bem` in which \
-         they alone read another texel.",
+        "WARP and the reference rasterizer each have shaders with `_dz` or `_dw` in which they \
+         alone read another texel.",
     ),
     Exception::new(
         "cnd-in-a-pair",
@@ -259,10 +293,10 @@ pub const TABLE: [Exception; 32] = [
 ];
 
 /// Whether an exception leaves the result of an instruction open.
-pub fn opens(instruction: &Instruction, rules: Rules) -> bool {
-    TABLE.iter().any(|exception| {
-        matches!(exception.reach, Reach::Instruction(holds) if holds(instruction, rules))
-    })
+pub fn opens(instruction: &Instruction) -> bool {
+    TABLE
+        .iter()
+        .any(|exception| matches!(exception.reach, Reach::Instruction(holds) if holds(instruction)))
 }
 
 /// The result of an opcode with the numbers open that an exception names.
@@ -280,6 +314,28 @@ pub fn of_shader(program: &DxsoProgram, inputs: &Inputs) -> Option<&'static Exce
     TABLE
         .iter()
         .find(|exception| matches!(exception.reach, Reach::Shader(holds) if holds(program, inputs)))
+}
+
+/// Whether only the reference rasterizer can draw a shader.
+pub fn crashes_warp(program: &DxsoProgram) -> bool {
+    let mut reaches = TABLE.iter().map(|exception| &exception.reach);
+    reaches.any(|reach| matches!(reach, Reach::Crash(holds) if holds(program)))
+}
+
+/// Whether WARP computes an instruction of a shader against the text.
+pub fn misleads_warp(program: &DxsoProgram) -> bool {
+    let mut reaches = TABLE.iter().map(|exception| &exception.reach);
+    reaches.any(|reach| {
+        let Reach::Habit(holds) = reach else {
+            return false;
+        };
+        instructions(program).any(|instruction| holds(instruction, program.major))
+    })
+}
+
+/// Whether the last lane of the coordinate of a sample is another one of its register.
+fn has_other_last_lane(instruction: &Instruction) -> bool {
+    instruction.srcs[0].swizzle.0[3] != 3
 }
 
 fn is_swizzled(operand: &SrcOperand) -> bool {
@@ -348,10 +404,20 @@ fn reads_an_unwritten_predicate(program: &DxsoProgram, _: &Inputs) -> bool {
         && !instructions(program).any(|instruction| instruction.opcode == Opcode::SetP)
 }
 
-fn has_relative_input(program: &DxsoProgram, _: &Inputs) -> bool {
-    instructions(program)
-        .flat_map(|instruction| &instruction.srcs)
-        .any(|operand| operand.reg.kind == RegKind::Input && operand.rel_addr.is_some())
+fn crashes_over_a_relative_input(program: &DxsoProgram) -> bool {
+    let mut operands = instructions(program).flat_map(|instruction| &instruction.srcs);
+    let is_input = |reg: &Register| reg.kind == RegKind::Input;
+    let declared: BTreeSet<_> = program
+        .declarations
+        .iter()
+        .filter_map(|declaration| match declaration {
+            Declaration::Semantic { reg, .. } if is_input(reg) => Some(usize::from(reg.index)),
+            _ => None,
+        })
+        .collect();
+    let has_gap = declared.iter().enumerate().any(|(at, &index)| at != index);
+    (program.shader_type == ShaderType::Vertex || has_gap)
+        && operands.any(|operand| is_input(&operand.reg) && operand.rel_addr.is_some())
 }
 
 fn has_other_counts(program: &DxsoProgram, inputs: &Inputs) -> bool {

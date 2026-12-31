@@ -26,6 +26,13 @@ use crate::dxso::{
 /// Whether the devices of Microsoft draw, with their exceptions and their rounding.
 pub const IS_MICROSOFT: bool = false;
 
+/// Draw what D3D9 has no such shader for.
+///
+/// With a text the devices on Windows have to refuse the shader with it.
+pub fn refused<'a>(_: impl Into<Option<&'a str>>, draw: impl FnOnce()) {
+    draw();
+}
+
 /// The part of a variant the device can draw: all of it.
 pub const fn drawable_variant(variant: VariantKey) -> VariantKey {
     variant
