@@ -357,6 +357,11 @@ record. A knob, where one makes sense, is named with its default.
   it from `exp2`, which can be a last bit off, and `mov a0` then rounds it to
   the row below. Below the normal numbers the power is zero in both, as on
   WARP; the reference rasterizer keeps denormal numbers.
+- **A light can miss a vertex at the end of its range in MSL.** D3D9 leaves out
+  a point or spot light beyond its range, so one exactly that far away counts.
+  The AIR shaders compare the squares of the two. The MSL shaders compare the
+  range with the root the GPU computes, which can be a last bit too long: on an
+  Apple M5 a light with a range of 3.5 leaves a vertex 3.5 away dark.
 - **MSL transforms a normal by a tiny or singular matrix.** WARP and the
   reference rasterizer leave the normal of the vertex as it is where the world
   matrix times the view has a determinant of zero, and take the inverse of

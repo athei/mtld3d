@@ -33,6 +33,9 @@ const COLORS: [Elements; 2] = [Elements::DIFFUSE, Elements::SPECULAR];
 /// The most the renderer counts of a highlight that arrives.
 const BRIGHTEST: f64 = 1e37;
 
+/// The longest range of a light, the square root of the largest `float`.
+const LONGEST_RANGE: f64 = 1.844_674_352_395_373e19;
+
 /// A matrix as D3D9 has it: rows a row vector is multiplied with.
 pub type Matrix = [[f32; 4]; 4];
 
@@ -584,7 +587,8 @@ fn shine(
         if light.kind == D3DLIGHT_SPOT {
             strength = cone(light, -dot(toward, axis)) * strength;
         }
-        let is_near = Number::from(light.range).less(distance).not();
+        let range = Number::from(light.range).min(Number::exact(LONGEST_RANGE));
+        let is_near = range.less(distance).not();
         (toward, is_near.choose(strength, Number::ZERO))
     };
     add(&mut sum.ambient, light.ambient, strength);

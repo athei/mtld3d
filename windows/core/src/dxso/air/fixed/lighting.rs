@@ -222,8 +222,10 @@ impl Vertex<'_> {
         // The root can be a last bit above the distance, which would put out a
         // light at the end of its range.
         let longest = builder.f32(LONGEST_RANGE);
-        let range = builder.call(Intrinsic::Clamp, &[range, zero, longest]);
-        let square_range = builder.fmul(range, range);
+        let range = builder.call(Intrinsic::Min, &[range, longest]);
+        // The sign stays, as nothing is within a negative range.
+        let size = builder.call(Intrinsic::Abs, &[range]);
+        let square_range = builder.fmul(range, size);
         let is_near = builder.fcmp(FloatCompare::LessEqual, square, square_range);
         let attenuation = builder.select(is_near, attenuation, zero);
         if !is_spot {

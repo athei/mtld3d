@@ -167,8 +167,7 @@ fn a_point_light_fades_with_distance() {
 
 /// A light reaches a vertex as far away as its range, and none beyond it.
 ///
-/// The twin compares the root the GPU computes, which can be a last bit above
-/// the distance, so only AIR is looked at.
+/// A root can be a last bit above the distance, at 3.5 on an Apple M5 for one.
 #[test]
 fn a_light_reaches_the_end_of_its_range() {
     let mut inputs = facing_vertex();
@@ -195,6 +194,29 @@ fn a_light_reaches_the_end_of_its_range() {
             let name = format!("a light at {distance} up to {range}");
             assert_close(&name, color, [part, 0.5 * part, 0.25 * part, 0.25]);
         }
+    }
+}
+
+/// The end of the range is the same in the twin, and nothing is within a negative range.
+#[test]
+fn a_negative_range_has_no_light() {
+    for (distance, range, part) in [
+        (3.5, 3.5, 1.0),
+        (0.0, 0.0, 1.0),
+        (0.0, -2.0, 0.0),
+        (2.0, -2.0, 0.0),
+        (0.0, f32::MIN, 0.0),
+        (2.0, f32::NEG_INFINITY, 0.0),
+    ] {
+        let light = Light {
+            position: [0.0, 0.0, 5.0 - distance],
+            range,
+            ambient: [1.0, 0.5, 0.25],
+            ..NO_LIGHT
+        };
+        let name = format!("a light at {distance} up to {range}");
+        let color = diffuse(&name, Kind::Point, &light);
+        assert_close(&name, color, [part, 0.5 * part, 0.25 * part, 0.25]);
     }
 }
 

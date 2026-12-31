@@ -581,6 +581,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   with `shader.language = air`. The MSL shaders take it from `exp2`, which can
   be a last bit off, and an address register that rounds it down is then a row
   too low. No knob beyond that key.
+- A point or spot light reaches a vertex exactly at the end of its range at
+  every distance only with `shader.language = air`. The MSL shaders compare the
+  range with a root that can be a last bit too long, and leave the vertex dark
+  at some distances. No knob beyond that key.
 - A normal keeps the numbers of the vertex where the determinant of the world
   matrix times the view is zero, and takes the inverse of every other matrix,
   only with `shader.language = air`. The MSL shaders multiply it with the matrix

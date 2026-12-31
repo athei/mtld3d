@@ -84,6 +84,8 @@ pub fn change_stages(source: &str) -> String {
 /// The MSL of a fixed-function vertex stage with the rules AIR takes from D3D9.
 ///
 /// - The light of a long normal has no limit but that of the sum.
+/// - A light reaches a vertex exactly at the end of its range. MSL compares a
+///   root that can be a last bit too long.
 /// - The alpha of a lit specular colour is that of its material.
 /// - A matrix leaves the normal as it is where its determinant is zero, not near it.
 /// - A sphere map has two lanes, and its centre for a reflection along the view axis.
@@ -112,6 +114,9 @@ pub fn change_vertices(source: &str, is_far: bool) -> String {
             result.extend(["    out.color1 = saturate(float4(", &color, "));"]);
         } else if trimmed == "float ndotl = clamp(dot(n, L), 0.0, 1.0);" {
             result += "float ndotl = max(dot(n, L), 0.0);";
+        } else if trimmed == "atten *= step(dist, atten_k.w);" {
+            result += "float range_k = min(atten_k.w, 1.8446743e19);";
+            result += " atten *= dot(toL, toL) <= range_k * abs(range_k) ? 1.0 : 0.0;";
         } else if trimmed == "float3 n = (abs(nwvdet) > 1e-12)" {
             result += "float3 n = (nwvdet != 0.0)";
         } else if trimmed.starts_with(": float3(dot(float3(vs_c[0].x") {
