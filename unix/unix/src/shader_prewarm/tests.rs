@@ -259,6 +259,7 @@ fn a_refused_pipeline_is_pre_warmed_with_the_msl_of_its_pixel_record() {
         summary.contains("0 shaders and 1 pipelines from MSL after a refusal of AIR"),
         "{summary}"
     );
+    assert!(summary.contains(",    1 pipelines in "), "{summary}");
     assert!(
         summary.contains("    2 shaders total,     2 bodies)"),
         "the MSL library of the pipeline is no shader's: {summary}"

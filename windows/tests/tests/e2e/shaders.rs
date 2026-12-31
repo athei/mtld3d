@@ -883,7 +883,8 @@ fn pipeline_cache_replays_after_process_restart() {
                 .find(|line| line.contains(" pre-warmed in "))
                 .expect("pre-warm summary line");
             assert!(
-                summary.contains("(FF:   1 VS   1 PS, ") && summary.contains(",    6 pipelines, "),
+                summary.contains("(FF:   1 VS   1 PS, ")
+                    && summary.contains(",    6 pipelines in "),
                 "the summary counts each stage and the pipelines: {summary}"
             );
         }

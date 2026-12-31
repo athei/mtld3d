@@ -2,12 +2,12 @@
 //!
 //! `format_summary` is checked against exact strings so the fixed-column layout stays stable
 //! across emits: all four buckets print with their VS and PS counts, zeros included, then the
-//! pipelines, the shared-body hits only when there are any, the key total and the bodies, and the
-//! asynchronous tail with its skip causes only when it has something to say. The `record*`
-//! methods round-trip through `poll_drain`, over two `CompileStats` at once too; a burst of
-//! pipelines alone, of skips alone and of shared-body hits alone each drains, and an idle encoder
-//! stays silent. Five tests walk `BurstTracker` through the zero state, arm, growth reset, fire
-//! and disarm. No test needs a lock: the counters are owned, not shared.
+//! pipelines with their time, the shared-body hits only when there are any, the key total and the
+//! bodies, and the asynchronous tail with its skip causes only when it has something to say. The
+//! `record*` methods round-trip through `poll_drain`, over two `CompileStats` at once too; a burst
+//! of pipelines alone, of skips alone and of shared-body hits alone each drains, and an idle
+//! encoder stays silent. Five tests walk `BurstTracker` through the zero state, arm, growth reset,
+//! fire and disarm. No test needs a lock: the counters are owned, not shared.
 
 use super::*;
 
@@ -15,7 +15,9 @@ use super::*;
 const IDLE: u64 = 1000;
 
 /// A snapshot of `[vs, ps]` libraries and `ms` per bucket, the time split evenly over them.
-fn built(libraries: [[u32; 2]; 4], ms: [u64; 4], pipelines: u32) -> Snapshot {
+///
+/// `pipelines` is how many there are and the milliseconds they took together.
+fn built(libraries: [[u32; 2]; 4], ms: [u64; 4], pipelines: (u32, u64)) -> Snapshot {
     let mut snap = Snapshot::new();
     for (bucket, ([vs, ps], ms)) in ORDER.into_iter().zip(libraries.into_iter().zip(ms)) {
         let count = vs + ps;
@@ -34,7 +36,8 @@ fn built(libraries: [[u32; 2]; 4], ms: [u64; 4], pipelines: u32) -> Snapshot {
             );
         }
     }
-    snap.add_pipelines(pipelines);
+    let (count, ms) = pipelines;
+    snap.add_pipelines(count, ms * 1_000_000);
     snap
 }
 
@@ -51,44 +54,52 @@ fn drain(stats: &mut CompileStats, start: u64) -> Snapshot {
 
 #[test]
 fn format_multi_bucket_orders_ff_sm1_sm2_sm3() {
-    let snap = built([[4, 8], [0, 0], [10, 20], [0, 0]], [204, 0, 1_020, 0], 9);
+    let snap = built(
+        [[4, 8], [0, 0], [10, 20], [0, 0]],
+        [204, 0, 1_020, 0],
+        (9, 310),
+    );
     assert_eq!(
         format_summary(&snap, "compiled", 156, 150),
         "shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, \
-         SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,    9 pipelines,   156 shaders \
+         SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,    9 pipelines in  310ms,   156 shaders \
          total,   150 bodies)"
     );
 }
 
 #[test]
 fn format_single_bucket_still_names_it() {
-    let snap = built([[0, 0], [0, 0], [0, 4], [0, 0]], [0, 0, 88, 0], 0);
+    let snap = built([[0, 0], [0, 0], [0, 4], [0, 0]], [0, 0, 88, 0], (0, 0));
     assert_eq!(
         format_summary(&snap, "compiled", 157, 157),
         "shaders:    4 compiled in   88ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
-         SM2:   0 VS   4 PS, SM3:   0 VS   0 PS,    0 pipelines,   157 shaders \
+         SM2:   0 VS   4 PS, SM3:   0 VS   0 PS,    0 pipelines in    0ms,   157 shaders \
          total,   157 bodies)"
     );
 }
 
 #[test]
 fn format_all_buckets_present() {
-    let snap = built([[1, 0], [1, 1], [2, 1], [3, 1]], [1, 2, 3, 4], 12);
+    let snap = built([[1, 0], [1, 1], [2, 1], [3, 1]], [1, 2, 3, 4], (12, 7));
     assert_eq!(
         format_summary(&snap, "compiled", 10, 10),
         "shaders:   10 compiled in   10ms (FF:   1 VS   0 PS, SM1:   1 VS   1 PS, \
-         SM2:   2 VS   1 PS, SM3:   3 VS   1 PS,   12 pipelines,    10 shaders \
+         SM2:   2 VS   1 PS, SM3:   3 VS   1 PS,   12 pipelines in    7ms,    10 shaders \
          total,    10 bodies)"
     );
 }
 
 #[test]
 fn format_pre_warmed_verb_substitutes_in_place() {
-    let snap = built([[4, 8], [0, 0], [10, 20], [0, 0]], [204, 0, 1_020, 0], 196);
+    let snap = built(
+        [[4, 8], [0, 0], [10, 20], [0, 0]],
+        [204, 0, 1_020, 0],
+        (196, 12_345),
+    );
     assert_eq!(
         format_summary(&snap, "pre-warmed", 42, 42),
         "shaders:   42 pre-warmed in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, \
-         SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,  196 pipelines,    42 shaders \
+         SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,  196 pipelines in 12345ms,    42 shaders \
          total,    42 bodies)"
     );
 }
@@ -109,7 +120,7 @@ fn shared_bodies_print_only_when_nonzero() {
     assert_eq!(
         format_summary(&snap, "compiled", 1, 1),
         "shaders:    1 compiled in    3ms (FF:   1 VS   0 PS, SM1:   0 VS   0 PS, \
-         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    0 pipelines,     1 shaders \
+         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    0 pipelines in    0ms,     1 shaders \
          total,     1 bodies)",
         "no shared body, no field"
     );
@@ -124,7 +135,7 @@ fn shared_bodies_print_only_when_nonzero() {
     assert_eq!(
         format_summary(&snap, "compiled", 4, 2),
         "shaders:    3 compiled in    5ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
-         SM2:   0 VS   3 PS, SM3:   0 VS   0 PS,    0 pipelines, \
+         SM2:   0 VS   3 PS, SM3:   0 VS   0 PS,    0 pipelines in    0ms, \
          2 shaders shared a library,     4 shaders total,     2 bodies)"
     );
 }
@@ -165,7 +176,7 @@ fn record_drain_round_trip() {
         &ShaderStage::Pixel,
         Duration::from_millis(2),
     );
-    stats.record_pipeline();
+    stats.record_pipeline(Duration::from_millis(7));
 
     let snap = drain(&mut stats, 100);
     assert_eq!(snap.libraries, [[0, 1], [0, 0], [1, 2], [0, 0]]);
@@ -173,7 +184,7 @@ fn record_drain_round_trip() {
         snap.library_ns,
         [[0, 2_000_000], [0, 0], [10_000_000, 16_000_000], [0, 0]]
     );
-    assert_eq!(snap.pipelines, 1);
+    assert_eq!((snap.pipelines, snap.pipeline_ns), (1, 7_000_000));
     assert_eq!(snap.library_count(), 4);
 
     // Drained: nothing left to report.
@@ -200,7 +211,7 @@ fn two_encoders_do_not_see_each_others_compiles() {
         &ShaderStage::Pixel,
         Duration::from_millis(6),
     );
-    second.record_pipeline();
+    second.record_pipeline(Duration::from_millis(3));
     second.record_skipped_draw(SkipCause::Pipeline);
 
     let first_snap = drain(&mut first, 100);
@@ -214,6 +225,7 @@ fn two_encoders_do_not_see_each_others_compiles() {
         [[0, 0], [0, 0], [10_000_000, 0], [0, 0]]
     );
     assert_eq!((first_snap.pipelines, first_snap.skipped), (0, [0, 0]));
+    assert_eq!(first_snap.pipeline_ns, 0);
 
     // Draining the first leaves the second's counts untouched.
     let second_snap = drain(&mut second, 100);
@@ -223,15 +235,18 @@ fn two_encoders_do_not_see_each_others_compiles() {
         [[4_000_000, 0], [0, 0], [0, 0], [0, 6_000_000]]
     );
     assert_eq!((second_snap.pipelines, second_snap.skipped), (1, [0, 1]));
+    assert_eq!(second_snap.pipeline_ns, 3_000_000);
 }
 
 /// A burst that builds pipelines and no library prints once the counts hold still.
+///
+/// The times add up before they round to milliseconds.
 #[test]
 fn pipeline_only_burst_prints() {
     let mut stats = CompileStats::new();
-    stats.record_pipeline();
+    stats.record_pipeline(Duration::from_micros(1_500));
     assert!(stats.poll_drain(100, IDLE).is_none(), "armed");
-    stats.record_pipeline();
+    stats.record_pipeline(Duration::from_micros(2_500));
     assert!(
         stats.poll_drain(100 + IDLE + 1, IDLE).is_none(),
         "a new pipeline restarts the idle window"
@@ -244,7 +259,7 @@ fn pipeline_only_burst_prints() {
     assert_eq!(
         format_summary(&snap, "compiled", 7, 7),
         "shaders:    0 compiled in    0ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
-         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    2 pipelines,     7 shaders \
+         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    2 pipelines in    4ms,     7 shaders \
          total,     7 bodies)"
     );
     assert!(stats.poll_drain(100 + 3 * IDLE + 3, IDLE).is_none());
@@ -262,7 +277,7 @@ fn skip_only_burst_prints() {
     assert_eq!(
         format_summary(&snap, "compiled", 7, 7),
         "shaders:    0 compiled in    0ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
-         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    0 pipelines,     7 shaders \
+         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    0 pipelines in    0ms,     7 shaders \
          total,     7 bodies), 0 compiled async, 3 draws skipped (2 library, 1 pipeline)"
     );
 }
@@ -297,7 +312,7 @@ fn async_counts_print_once_and_drain_to_zero() {
     assert_eq!(
         format_summary(&snap, "compiled", 2, 2),
         "shaders:    2 compiled in    8ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
-         SM2:   1 VS   1 PS, SM3:   0 VS   0 PS,    0 pipelines,     2 shaders \
+         SM2:   1 VS   1 PS, SM3:   0 VS   0 PS,    0 pipelines in    0ms,     2 shaders \
          total,     2 bodies), 2 compiled async, 1 draws skipped (0 library, 1 pipeline)"
     );
     stats.record(
@@ -370,10 +385,10 @@ fn fallbacks_to_msl_print_only_when_nonzero() {
     assert_eq!(
         format_summary(&snap, "compiled", 4, 2),
         "shaders:    0 compiled in    0ms (FF:   0 VS   0 PS, SM1:   0 VS   0 PS, \
-         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    0 pipelines, \
+         SM2:   0 VS   0 PS, SM3:   0 VS   0 PS,    0 pipelines in    0ms, \
          2 shaders and 1 pipelines from MSL after a refusal of AIR,     4 shaders total,     2 bodies)"
     );
-    stats.record_pipeline();
+    stats.record_pipeline(Duration::ZERO);
     let snap = drain(&mut stats, 5000);
     assert!(!format_summary(&snap, "compiled", 4, 2).contains("refusal"));
 }

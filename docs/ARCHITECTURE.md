@@ -1791,17 +1791,24 @@ Outside PERF, each device logs one info line once its build counters have
 held still for a second:
 
 ```text
-shaders:   42 compiled in 1224ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,    9 pipelines, 6 shaders shared a library,   745 shaders total,   690 bodies), 12 compiled async, 20 draws skipped (14 library, 6 pipeline)
+shaders:   42 compiled in   12ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  10 VS  20 PS, SM3:   0 VS   0 PS,    9 pipelines in  310ms, 6 shaders shared a library,   745 shaders total,   690 bodies), 12 compiled async, 20 draws skipped (14 library, 6 pipeline)
 ```
 
 - The leading count is the shader keys that got a library, and the
   parentheses split it by bucket and stage. The time is that of the libraries
-  compiled, emission and compile; a key served by a library already built
-  counts in its bucket and adds no time. In the pre-warm line the time is
-  compile time alone: the pre-warm emits every record first and gives that
-  time in its own line.
+  compiled, emission and library build; a key served by a library already
+  built counts in its bucket and adds no time. In the pre-warm line the time
+  is that of the library build alone: the pre-warm emits every record first
+  and gives that time in its own line.
 - `pipelines` counts the render pipelines built, primaries and no-color
-  siblings alike. Their build time is not in the line.
+  siblings alike, with the time of their builds. A pipeline whose AIR was
+  refused includes the refused attempt and the build from MSL. The write to
+  the shader cache is not in it, and neither is a pipeline that failed.
+- Which of the two times holds the cost depends on `shader.language`. The
+  library build compiles MSL source, but only loads AIR, which Metal compiles
+  to GPU code when it creates the pipeline.
+- Both times are sums over the threads that built, not wall time, so with
+  several workers they exceed the time that passed.
 - `N shaders shared a library` follows the pipelines when keys of the leading
   count were served by a library already built from the same body, and is
   left out at zero.

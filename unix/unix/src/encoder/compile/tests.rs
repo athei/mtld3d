@@ -454,7 +454,8 @@ fn install(
 ///
 /// The first library is of a shader the AIR emitter refuses. The pipeline is
 /// refused because its pixel function reads a normal no vertex shader writes.
-/// The cache file gets the three shaders and the recipe of the pipeline.
+/// The cache file gets the three shaders and the recipe of the pipeline, and
+/// the summary line the time of its build.
 #[test]
 fn a_fallback_pipeline_is_cached_under_its_air_functions_counted_and_stored() {
     with_encoder(BackbufferContents::Preserved, |enc| {
@@ -501,8 +502,10 @@ fn a_fallback_pipeline_is_cached_under_its_air_functions_counted_and_stored() {
         }));
         let key = pipeline_state::key_from_snapshot(&job.snapshot, &job.vertex_attrs);
         let libraries = enc.lib_cache.len();
-        let outcome = build_pipeline(*job, &enc.bodies);
+        let mut outcome = build_pipeline(*job, &enc.bodies);
         assert!(outcome.is_fallback);
+        assert!(!outcome.elapsed.is_zero(), "timed in every build");
+        outcome.elapsed = Duration::from_millis(7);
         enc.install_pipeline(outcome);
 
         let loaded = mtld3d_core::shader_cache::load(&path);
@@ -539,6 +542,7 @@ fn a_fallback_pipeline_is_cached_under_its_air_functions_counted_and_stored() {
             line.contains("1 shaders and 1 pipelines from MSL after a refusal of AIR"),
             "{line}"
         );
+        assert!(line.contains("   1 pipelines in    7ms, "), "{line}");
     });
 }
 

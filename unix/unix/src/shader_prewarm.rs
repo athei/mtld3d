@@ -261,6 +261,7 @@ fn warm(
         let (recipe, snapshot) = &ready_pipelines[index];
         let PipelineCompilation {
             built: pair,
+            elapsed_ns,
             timings,
             total_ns,
         } = result;
@@ -284,6 +285,7 @@ fn warm(
             error!(target: LOG_TARGET, "shader_cache: pipeline prewarm failed");
             continue;
         };
+        built.add_pipelines(1, elapsed_ns);
         if snapshot.has_depth() && snapshot.writes_no_color() && snapshot.has_color_output() {
             primary_candidates.push((snapshot.clone(), recipe.vertex_attrs(), pipeline.raw()));
         }
@@ -306,7 +308,6 @@ fn warm(
     }
 
     compilation.log_startup(device_handle.raw());
-    built.add_pipelines(u32::try_from(pipelines.len()).unwrap_or(u32::MAX));
     Warmed {
         cache: WarmCache {
             libraries: libraries.into_iter().collect(),
@@ -491,6 +492,8 @@ impl WarmedLibraries {
 /// One native PSO result, retained until the coordinator records it.
 struct PipelineCompilation {
     built: PairPipeline<MetalHandle<MTLRenderPipelineStateKind>>,
+    /// The build alone, a retry from MSL included, the duration the summary line counts.
+    elapsed_ns: u64,
     timings: mtld3d_shared::perf::PipelineTimings,
     total_ns: u64,
 }
@@ -521,10 +524,13 @@ fn compile_pipeline(
         })?;
         StageMsl::of(&input)
     };
+    let started = Instant::now();
     let built = shader_build::pipeline(&request, msl, &mut timings);
+    let elapsed_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
     drop(timer);
     PipelineCompilation {
         built,
+        elapsed_ns,
         timings,
         total_ns,
     }

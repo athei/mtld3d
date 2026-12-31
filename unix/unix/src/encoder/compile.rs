@@ -386,6 +386,8 @@ struct PipelineOutcome {
     handle: Option<MetalHandle<MTLRenderPipelineStateKind>>,
     /// Whether the pipeline is built from MSL because its AIR functions were refused.
     is_fallback: bool,
+    /// The build alone, a retry from MSL included, the duration the compile summary counts.
+    elapsed: Duration,
     total_ns: u64,
     persist_ns: u64,
     native: PipelineTimings,
@@ -569,7 +571,9 @@ fn build_pipeline(job: PipelineJob, bodies: &BodyTable<StageLibHandles>) -> Pipe
             ShaderStage::Pixel => &inputs.ps,
         })
     };
+    let started = Instant::now();
     let built = shader_build::pipeline(&request, msl, &mut native);
+    let elapsed = started.elapsed();
     let is_fallback = built.is_fallback();
     let pipeline = built.pipeline;
     debug!(
@@ -603,6 +607,7 @@ fn build_pipeline(job: PipelineJob, bodies: &BodyTable<StageLibHandles>) -> Pipe
         sibling_of,
         handle: pipeline,
         is_fallback,
+        elapsed,
         total_ns,
         persist_ns,
         native,
@@ -1653,6 +1658,7 @@ impl FrameEncoder {
             sibling_of,
             handle,
             is_fallback,
+            elapsed,
             total_ns,
             persist_ns,
             native,
@@ -1711,7 +1717,7 @@ impl FrameEncoder {
             );
         }
         if let Some(handle) = handle {
-            self.compile_stats.record_pipeline();
+            self.compile_stats.record_pipeline(elapsed);
             if is_fallback {
                 self.compile_stats.record_pipeline_fallback();
                 self.perf.compilation_mut().note_pipeline_fallback();
