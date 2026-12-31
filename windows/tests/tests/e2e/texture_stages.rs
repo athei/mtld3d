@@ -1299,8 +1299,8 @@ fn texture_stage_temp_second_arguments_and_texture_binding() {
     assert_eq!(h.clear_texture(0), 0);
     assert_eq!(
         temp_probe_pixel(&h, 0x8040_2010),
-        0x007f_7f7f,
-        "unbound stage selects CURRENT before writing TEMP"
+        0x0040_2010,
+        "a stage that names its missing texture ends the cascade"
     );
 }
 
@@ -1615,15 +1615,15 @@ fn per_stage_constant_extent_tracks_texture_occupancy_and_dot3() {
         0
     );
     assert_eq!(
-        temp_probe_pixel(&h, 0x40FF_FFFF),
-        0x00C0_C0C0,
-        "unbound fallback exposes constant alpha"
+        temp_probe_pixel(&h, 0x4020_4060),
+        0x0020_4060,
+        "a stage that names its missing texture ends the cascade"
     );
     let tex = solid_texture(&h, 0xFFFF_FFFF);
     assert_eq!(h.set_texture(0, &tex), 0);
     assert_eq!(temp_probe_pixel(&h, 0x40FF_FFFF), 0x00FF_FFFF);
     assert_eq!(h.clear_texture(0), 0);
-    assert_eq!(temp_probe_pixel(&h, 0x40FF_FFFF), 0x00C0_C0C0);
+    assert_eq!(temp_probe_pixel(&h, 0x4020_4060), 0x0020_4060);
 }
 
 /// Wine's `texop_test` equation, exercised without its missing-capability skip.
@@ -3021,20 +3021,17 @@ fn bump_env_displaces_the_next_stage_by_the_bump_stage_matrix() {
     }
 }
 
-/// The luminance variant scales all four channels of the next sample.
+/// The luminance variant scales the colour of the next sample.
 ///
 /// The scale is the clamped luminance term of the bump stage.
 /// The `Q8W8V8U8` bump texel stores no displacement and `W = 64/127`, the
 /// third channel the luminance term reads. Over a white destination the
-/// colour reads `saturate(W * lscale + loffset)`, and a following stage that
-/// replicates the alpha reads the same scale from the alpha channel. Stage
-/// 1's own scale and offset would give one.
+/// colour reads `saturate(W * lscale + loffset)`. Stage 1's own scale and
+/// offset would give one. The alpha is left out: the MSL shaders scale it too,
+/// D3D9 and the AIR shaders do not.
 #[test]
 fn bump_env_luminance_scales_the_next_sample_by_the_bump_stage_terms() {
-    use mtld3d_types::{
-        D3DFMT_Q8W8V8U8, D3DPOOL_MANAGED, D3DTA_ALPHAREPLICATE, D3DTA_CURRENT,
-        D3DTOP_BUMPENVMAPLUMINANCE,
-    };
+    use mtld3d_types::{D3DFMT_Q8W8V8U8, D3DPOOL_MANAGED, D3DTOP_BUMPENVMAPLUMINANCE};
 
     let h = Harness::new();
     let bump = h.create_texture(1, 1, 1, 0, D3DFMT_Q8W8V8U8, D3DPOOL_MANAGED);
@@ -3049,29 +3046,12 @@ fn bump_env_luminance_scales_the_next_sample_by_the_bump_stage_terms() {
     for (scale, offset) in [(2.0f32, -0.25f32), (10.0, 0.0), (1.0, -1.0)] {
         set_bump_luminance(&h, 0, scale, offset);
         let expected = w.mul_add(scale, offset).clamp(0.0, 1.0) * 255.0;
-        for replicate_alpha in [false, true] {
-            let stage2_op = if replicate_alpha {
-                D3DTOP_SELECTARG1
-            } else {
-                mtld3d_types::D3DTOP_DISABLE
-            };
-            assert_eq!(h.set_texture_stage_state(2, D3DTSS_COLOROP, stage2_op), 0);
-            assert_eq!(
-                h.set_texture_stage_state(
-                    2,
-                    D3DTSS_COLORARG1,
-                    D3DTA_CURRENT | D3DTA_ALPHAREPLICATE
-                ),
-                0
+        let px = draw_bump_quad(&h, 0xFFFF_FFFF, [0.5, 0.5]);
+        for channel in [px.r, px.g, px.b] {
+            assert!(
+                (f32::from(channel) - expected).abs() <= 2.5,
+                "scale {scale} offset {offset}: {px:?}, expected {expected}"
             );
-            let px = draw_bump_quad(&h, 0xFFFF_FFFF, [0.5, 0.5]);
-            for channel in [px.r, px.g, px.b] {
-                assert!(
-                    (f32::from(channel) - expected).abs() <= 2.5,
-                    "scale {scale} offset {offset} alpha={replicate_alpha}: {px:?}, \
-                     expected {expected}"
-                );
-            }
         }
     }
 }
@@ -3160,21 +3140,38 @@ fn bump_env_moves_only_the_first_two_coordinates_of_a_cube_destination() {
 /// which leaves the diffuse red. With arguments that name no texture it stays
 /// a bump stage, writes no alpha and leaves the diffuse 0xff. The luminance
 /// variant then scales stage 1 by `saturate(loffset)` alone, since the missing
-/// texel's luminance is zero.
+/// texel's luminance is zero. That case shows stage 1's colour, without the
+/// replicated alpha, which only the MSL shaders scale.
 #[test]
 fn an_unbound_bump_stage_ends_the_cascade_or_reads_a_zero_texel() {
     use mtld3d_types::{
         D3DTA_ALPHAREPLICATE, D3DTA_CURRENT, D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE,
+        D3DTOP_DISABLE,
     };
 
     let h = Harness::new();
     let white = solid_texture(&h, 0xFFFF_FFFF);
     assert_eq!(h.set_texture(1, &white), 0);
     assert_eq!(h.set_render_state(D3DRS_TEXTUREFACTOR, 0x40FF_FFFF), 0);
-    for (op, arg1, expected) in [
-        (D3DTOP_BUMPENVMAP, D3DTA_TEXTURE, [0xFF, 0, 0]),
-        (D3DTOP_BUMPENVMAP, D3DTA_DIFFUSE, [0xFFu8; 3]),
-        (D3DTOP_BUMPENVMAPLUMINANCE, D3DTA_DIFFUSE, [0x80; 3]),
+    for (op, arg1, stage2_op, expected) in [
+        (
+            D3DTOP_BUMPENVMAP,
+            D3DTA_TEXTURE,
+            D3DTOP_SELECTARG1,
+            [0xFF, 0, 0],
+        ),
+        (
+            D3DTOP_BUMPENVMAP,
+            D3DTA_DIFFUSE,
+            D3DTOP_SELECTARG1,
+            [0xFFu8; 3],
+        ),
+        (
+            D3DTOP_BUMPENVMAPLUMINANCE,
+            D3DTA_DIFFUSE,
+            D3DTOP_DISABLE,
+            [0x80; 3],
+        ),
     ] {
         bump_cascade(&h, op);
         set_bump_matrix(&h, 0, [1.0; 4]);
@@ -3184,7 +3181,7 @@ fn an_unbound_bump_stage_ends_the_cascade_or_reads_a_zero_texel() {
             (0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1),
             (0, D3DTSS_ALPHAARG1, D3DTA_TFACTOR),
             (1, D3DTSS_ALPHAOP, D3DTOP_MODULATE),
-            (2, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+            (2, D3DTSS_COLOROP, stage2_op),
             (2, D3DTSS_COLORARG1, D3DTA_CURRENT | D3DTA_ALPHAREPLICATE),
         ] {
             assert_eq!(h.set_texture_stage_state(stage, state, value), 0);
