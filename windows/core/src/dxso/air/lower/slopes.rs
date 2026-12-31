@@ -1,9 +1,10 @@
 //! Derivatives of the inputs of a pixel shader, taken at the start of the function.
 //!
 //! A derivative compares the pixels of a quad. D3D9 permits one of an input
-//! in every branch, also as the level of a sample, and it is that of the
-//! whole quad. Metal leaves it undefined where only some of the four run. The
-//! derivatives such code needs are therefore taken where all of them do.
+//! in every branch, also as the level of a sample, without a word on its value
+//! where only some of the four pixels run. WARP takes that of the whole quad,
+//! which the project follows. Metal leaves it undefined there, so the
+//! derivatives such code needs are taken where all of the quad runs.
 //!
 //! The lowering knows only at the instruction whether its condition varies.
 //! The records for every input that may need them are made before the first
