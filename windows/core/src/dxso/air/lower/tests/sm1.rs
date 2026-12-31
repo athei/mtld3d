@@ -848,7 +848,8 @@ fn the_power_of_the_whole_part_is_exact() {
 
 /// Below the normal numbers the power is zero.
 ///
-/// The products make a denormal number a normal one, which shows it.
+/// The products show a denormal number on a device that keeps them. An Apple
+/// GPU takes it for zero.
 #[test]
 fn a_tiny_power_of_the_whole_part_is_zero() {
     const EXPONENTS: [f32; 6] = [-127.0, -130.0, -149.0, -150.0, -200.0, -1e19];
