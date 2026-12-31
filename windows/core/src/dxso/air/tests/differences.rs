@@ -89,9 +89,8 @@ pub fn change_vertices(source: &str, is_far: bool) -> String {
         }
         let material = line.strip_prefix(SPECULAR);
         if let Some(material) = material.and_then(|rest| rest.strip_suffix(");")) {
-            result += &format!(
-                "    out.color1 = saturate(float4(specAccum.rgb * {material}.rgb, {material}.a));"
-            );
+            let color = ["specAccum.rgb * ", material, ".rgb, ", material, ".a"].concat();
+            result.extend(["    out.color1 = saturate(float4(", &color, "));"]);
         } else if trimmed == "float ndotl = clamp(dot(n, L), 0.0, 1.0);" {
             result += "float ndotl = max(dot(n, L), 0.0);";
         } else if trimmed == "float3 n = (abs(nwvdet) > 1e-12)" {
