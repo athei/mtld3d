@@ -18,6 +18,7 @@ use crate::dxso::{
     air::tests::{disassembly::Module, metal::Image},
 };
 
+mod inner;
 mod position;
 
 /// Pixels of a row of the target, and of a quad.
