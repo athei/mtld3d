@@ -220,6 +220,27 @@ fn each_result_is_limited_and_the_texel_is_not() {
             blend(&|_| DIFFUSE[3], texel, SPECULAR),
         ),
         (
+            "diffuse by texel",
+            vec![same(D3DTOP_MODULATE, [D3DTA_DIFFUSE, D3DTA_TEXTURE, 0])],
+            limited(&|lane| texel[lane] * DIFFUSE[lane]),
+        ),
+        (
+            "blend with the texel",
+            vec![same(
+                D3DTOP_BLENDDIFFUSEALPHA,
+                [D3DTA_SPECULAR, D3DTA_TEXTURE, 0],
+            )],
+            blend(&|_| DIFFUSE[3], SPECULAR, texel),
+        ),
+        (
+            "interpolation from the texel",
+            vec![same(
+                D3DTOP_LERP,
+                [D3DTA_TEXTURE, D3DTA_SPECULAR, D3DTA_DIFFUSE],
+            )],
+            blend(&|lane| DIFFUSE[lane], texel, SPECULAR),
+        ),
+        (
             "interpolation by the texel",
             vec![same(
                 D3DTOP_LERP,

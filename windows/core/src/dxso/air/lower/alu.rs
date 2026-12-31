@@ -321,7 +321,6 @@ impl Lowering<'_> {
             let exponent = builder.select(is_below, lower, exponent);
             let mantissa = builder.select(is_above, halved, mantissa);
             let mantissa = builder.select(is_below, double, mantissa);
-            builder.allow_non_finite();
             let [infinite, highest] =
                 [f32::INFINITY, INFINITE_EXPONENT].map(|value| builder.f32(value));
             let is_infinite = builder.fcmp(FloatCompare::Equal, size, infinite);

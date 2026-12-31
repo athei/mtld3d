@@ -1028,6 +1028,7 @@ fn a_saturated_value_stays_as_it_is() {
     assert_ne!(limited, [x, y]);
     let half = builder.f32(0.5);
     let two = builder.f32(2.0);
+    let below = builder.f32(-0.5);
     let condition = builder.fcmp(FloatCompare::Less, x, y);
     let product = builder.fmul(limited[0], limited[1]);
     let chosen = builder.select(condition, product, half);
@@ -1037,7 +1038,7 @@ fn a_saturated_value_stays_as_it_is() {
     let sum = builder.fadd(limited[0], limited[1]);
     let twice = builder.fmul(limited[0], two);
     let other = builder.select(condition, limited[0], x);
-    for value in [sum, twice, other] {
+    for value in [sum, twice, other, two, below] {
         assert_ne!(builder.saturate(value), value);
     }
 }
