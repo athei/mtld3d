@@ -2073,8 +2073,8 @@ fn emit_vs(out: &mut String, vs: &FfVsKey) {
     // adj(WV) is the generalised cross product of the other three columns,
     // with the sign of the cyclic permutation that brings column i to the
     // front. Computed inline to avoid a separate constant slot. A singular
-    // WV has no inverse and is used unchanged, as the fixed-function
-    // pipeline does. D3D9 renormalizes only when D3DRS_NORMALIZENORMALS is
+    // WV has no inverse and is used unchanged, where D3D9 leaves the normal
+    // unchanged. D3D9 renormalizes only when D3DRS_NORMALIZENORMALS is
     // set, lit or not, so a non-unit normal otherwise scales the lighting
     // and the generated coordinates.
     if needs_normal {

@@ -228,7 +228,7 @@ fn a_normal_takes_the_inverse_of_any_matrix() {
     }
 }
 
-/// A determinant of up to 1e-12 counts as none, and the matrix is used as it is.
+/// A determinant of up to 1e-12 counts as none; the twin then multiplies with the matrix.
 #[test]
 fn a_tiny_matrix_has_an_inverse_down_to_a_limit() {
     let mut inputs = vertex_at([0.0; 3]);
@@ -242,29 +242,34 @@ fn a_tiny_matrix_has_an_inverse_down_to_a_limit() {
         }
         set_matrix(&mut inputs, EYE, matrix);
         let name = format!("determinant {determinant:e}");
-        let Some(vertex) = vertex(&name, &key, &inputs) else {
+        let Some(vertex) = Vertex::of(&key, &inputs) else {
             return;
         };
-        let factor = if has_inverse { 1.0 / scale } else { scale };
-        // The numbers of the second case are below the tolerance of a comparison.
+        let factor = if has_inverse { 1.0 / scale } else { 1.0 };
         let normal = vertex.get("texcoord0").map(|lane| lane / factor);
         assert_close(&name, normal, [1.0, 2.0, 3.0, 0.0]);
     }
 }
 
-/// A matrix without an inverse stands for its inverse: each lane is a row of it times the normal.
+/// A matrix without an inverse leaves the normal as it is; the twin multiplies with the matrix.
 #[test]
-fn a_singular_matrix_stands_for_its_inverse() {
+fn a_singular_matrix_leaves_the_normal() {
     let mut inputs = vertex_at([0.0; 3]);
-    inputs.set_attribute(NORMAL, [1.0, 2.0, 3.0, 0.0]);
+    inputs.set_attribute(NORMAL, [1.0, 2.0, 2.0, 0.0]);
     let mut matrix = IDENTITY;
     matrix[0] = [0.0, 5.0, 0.0, 0.0];
     set_matrix(&mut inputs, EYE, matrix);
-    let key = showing(EYE_NORMAL, FfVsFlags::HAS_NORMAL);
-    let Some(vertex) = vertex("singular", &key, &inputs) else {
-        return;
-    };
-    assert_close("singular", vertex.get("texcoord0"), [10.0, 2.0, 3.0, 0.0]);
+    let has_normal = FfVsFlags::HAS_NORMAL;
+    for (flags, length) in [
+        (has_normal, 1.0),
+        (has_normal | FfVsFlags::NORMALIZE_NORMALS, 3.0),
+    ] {
+        let Some(vertex) = Vertex::of(&showing(EYE_NORMAL, flags), &inputs) else {
+            return;
+        };
+        let expected = [1.0 / length, 2.0 / length, 2.0 / length, 0.0];
+        assert_close(&format!("{flags:?}"), vertex.get("texcoord0"), expected);
+    }
 }
 
 /// The normal of a blended vertex is blended over the upper blocks of its matrices.

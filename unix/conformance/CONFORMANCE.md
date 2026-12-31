@@ -351,6 +351,12 @@ record. A knob, where one makes sense, is named with its default.
   logarithm in z and 1 in w, and so do the AIR shaders. The MSL shaders give
   the logarithm in every lane, which is what `vs_2_0` and later do on all of
   them.
+- **MSL transforms a normal by a matrix without an inverse.** WARP and the
+  reference rasterizer leave the normal of the vertex as it is where the world
+  matrix times the view has no inverse, and so do the AIR shaders, which count
+  a determinant of up to 1e-12 as none. The MSL shaders multiply the normal
+  with the matrix. The singular matrix of `lighting_test` gives one colour
+  either way.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such
