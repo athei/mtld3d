@@ -137,7 +137,7 @@ fn table_fog_wins_over_vertex_mode_and_keys_source_on_projection() {
 
 /// The variant `ff` builds for `states`, narrowed as the encoder narrows a fixed-function one.
 fn narrowed_variant(ff: &FfState, states: &[u32; RENDER_STATE_COUNT]) -> VariantKey {
-    ProgramReads::fixed_function(0).narrow_ps_variant(ff.variant_key(states, false, true))
+    ProgramReads::fixed_function(0, false).narrow_ps_variant(ff.variant_key(states, false, true))
 }
 
 #[test]
@@ -3614,7 +3614,7 @@ fn the_fixed_function_reads_narrow_the_variant_to_the_sampled_stages() {
     let (_, key) = ps_keys(&[], 0b111);
     let sampled = key.sampled_stage_mask();
     assert_eq!(sampled, 0b1);
-    let reads = ProgramReads::fixed_function(sampled);
+    let reads = ProgramReads::fixed_function(sampled, false);
     let all = 0b111;
     let base = VariantKey {
         tt_projected_mask: 0b111,
@@ -3674,7 +3674,7 @@ fn the_fixed_function_reads_narrow_the_variant_to_the_sampled_stages() {
 #[test]
 fn the_fixed_function_reads_drop_the_colour_outputs_and_the_depth_attachment() {
     let (_, key) = ps_keys(&[], 0b1);
-    let reads = ProgramReads::fixed_function(key.sampled_stage_mask());
+    let reads = ProgramReads::fixed_function(key.sampled_stage_mask(), false);
     let emit = |variant| emit_ps_ff(&key, variant);
     let with = |flags| VariantKey {
         flags,
@@ -3804,6 +3804,8 @@ fn variant_fields(variant: &VariantKey) -> Vec<KeyField> {
         color_out_mask,
         sample_mask,
         flags,
+        multisampled,
+        reserved: _,
     } = *variant;
     let mut fields: Vec<KeyField> = [
         ("variant.alpha_func", u64::from(alpha_func)),
@@ -3824,6 +3826,7 @@ fn variant_fields(variant: &VariantKey) -> Vec<KeyField> {
         ("variant.tt_projected_mask", u64::from(tt_projected_mask)),
         ("variant.color_out_mask", u64::from(color_out_mask)),
         ("variant.sample_mask", u64::from(sample_mask)),
+        ("variant.multisampled", u64::from(multisampled)),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_string(), name.to_string(), value))
@@ -3960,7 +3963,7 @@ impl PsGuardCase {
         }
         let raw = ff.build_ps_key(&states, self.bound);
         let key = raw.canonical();
-        let variant = ProgramReads::fixed_function(key.sampled_stage_mask())
+        let variant = ProgramReads::fixed_function(key.sampled_stage_mask(), false)
             .narrow_ps_variant(ff.variant_key(&states, false, true));
         (raw, key, variant)
     }
@@ -4169,6 +4172,7 @@ fn no_two_fixed_function_pixel_keys_emit_one_shader() {
         ("variant.tt_projected_mask", draw),
         ("variant.color_out_mask", draw),
         ("variant.sample_mask", draw),
+        ("variant.multisampled", draw),
         ("variant.flags.NO_DEPTH_ATTACHMENT", draw),
         ("variant.flags.LOD_BIAS", draw),
         ("variant.flags.SAMPLE_MASK", draw),

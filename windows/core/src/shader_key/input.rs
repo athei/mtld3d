@@ -164,6 +164,8 @@ impl<P> ShaderInput<P> {
                     color_out_mask,
                     sample_mask,
                     flags,
+                    multisampled,
+                    reserved: _,
                 } = *variant;
                 let mut fields = vec![
                     ("linked_input_mask", u64::from(linked_input_mask)),
@@ -181,6 +183,7 @@ impl<P> ShaderInput<P> {
                     ("tt_projected_mask", u64::from(tt_projected_mask)),
                     ("color_out_mask", u64::from(color_out_mask)),
                     ("sample_mask", u64::from(sample_mask)),
+                    ("multisampled", u64::from(multisampled)),
                 ];
                 fields.extend(
                     VariantFlags::all()

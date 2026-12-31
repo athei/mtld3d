@@ -565,9 +565,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - With multisampling a triangle can cover a pixel and miss its centre. D3D9
   keeps every colour from `ps_2_0` on and every input declared with `_centroid`
   to the covered part of the pixel, which happens only with
-  `shader.language = air`. So do the colours the texture stages read. The MSL
-  shaders interpolate to the centre, where a value can leave the range of the
-  triangle's corners. No knob beyond that key.
+  `shader.language = air`. The MSL shaders interpolate to the centre, where a
+  value can leave the range of the triangle's corners. The colours the texture
+  stages read come from the centre with both; the shaders in AIR limit what a
+  stage makes of them. No knob beyond that key.
 - `D3DTOP_BUMPENVMAPLUMINANCE` scales the colour of the next stage's texel and
   leaves its alpha only with `shader.language = air`. The MSL shaders scale
   the alpha too. No knob beyond that key.

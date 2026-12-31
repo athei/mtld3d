@@ -5,7 +5,7 @@
 
 use super::super::{
     super::{
-        ir::{Declaration, DstMods, DxsoProgram, Register},
+        ir::{DeclUsage, Declaration, DstMods, DxsoProgram, Register},
         link::Semantic,
     },
     linkage::{FOG, POINT_SIZE, fixed_member},
@@ -41,6 +41,13 @@ pub fn elements(program: &DxsoProgram) -> impl Iterator<Item = Element> + '_ {
 }
 
 impl Element {
+    /// Whether the text of D3D9 keeps the input to the covered part of a pixel, from model 2 on.
+    ///
+    /// It says so of every colour and of what is declared with `_centroid`.
+    pub fn is_covered(&self) -> bool {
+        self.is_centroid || self.semantic.usage() == DeclUsage::Color
+    }
+
     /// The first lane the semantic has.
     pub const fn first_lane(&self) -> usize {
         self.mask.trailing_zeros() as usize

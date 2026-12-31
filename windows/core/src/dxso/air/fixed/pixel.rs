@@ -8,9 +8,10 @@ use super::{
         AirError, Argument, Buffer, FunctionBuilder, Intrinsic, Stage, TextureKind, Value,
         linkage::{COLOR, TEXCOORD},
         parts::Lanes,
-        pixel_stage::{BOTH_COLORS, End, Results, Varyings},
+        pixel_stage::{End, Results, Varyings},
         sampling::{self, Samplers, Tables},
     },
+    stages::Unlimited,
     vector::split,
 };
 
@@ -27,6 +28,8 @@ pub struct Pixel<'a> {
     /// The bump matrices, where a stage displaces or scales the next sample.
     bump: Option<Value>,
     pub registers: Registers,
+    /// The arguments of the next stage that can be outside the range of a colour.
+    pub unlimited: Unlimited,
 }
 
 /// What the operations of a texture stage read.
@@ -56,7 +59,7 @@ pub fn lower(
 ) -> Result<(), AirError> {
     let key = &key.canonical();
     builder.begin(Stage::Pixel);
-    let mut varyings = Varyings::declare(builder, variant, BOTH_COLORS);
+    let mut varyings = Varyings::declare(builder, variant, 0);
     varyings.place_sprite(builder, variant);
     let end = End::declare(builder, variant);
     let tables = Tables::declare(builder, variant);
@@ -84,14 +87,20 @@ pub fn lower(
             temp: [zero; 4],
             texel: [one; 4],
         },
+        unlimited: Unlimited::of(variant),
     };
     pixel.cascade()?;
     let Pixel {
         varyings,
         registers,
+        unlimited,
         ..
     } = pixel;
     let mut color = registers.current;
+    if unlimited.has_current() {
+        // The canonical key drops a stage that selects the current register, limit and all.
+        color = color.map(|lane| builder.saturate(lane));
+    }
     if key.specular_add {
         for (lane, specular) in color[..3].iter_mut().zip(registers.colors[1]) {
             let sum = builder.fadd(*lane, specular);

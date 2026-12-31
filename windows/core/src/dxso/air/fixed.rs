@@ -15,6 +15,7 @@ mod vector;
 mod vertex;
 
 pub use pixel::lower as pixel;
+pub use stages::limits_colors;
 pub use vertex::lower as vertex;
 
 #[cfg(test)]

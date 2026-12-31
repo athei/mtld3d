@@ -310,8 +310,8 @@ fn complete_snapshot_borrows_canonical_leaves_and_reconstructs_only_native_roots
             sampled_stage_mask: 1,
             constant_rows: 2,
             bump_env: true,
-
-            reserved: [0; 2],
+            limits_colors: false,
+            reserved: [0; 1],
         }),
     );
     let packed: [StageBinding; 16] = std::array::from_fn(|_| StageBinding {
@@ -725,7 +725,8 @@ fn canonical_pixel_source_rejects_invalid_bool_before_borrowing() {
         sampled_stage_mask: 0,
         constant_rows: 0,
         bump_env: false,
-        reserved: [0; 2],
+        limits_colors: false,
+        reserved: [0; 1],
     });
     let mut arena = ScratchArena::new();
     let payload = encode_snapshot(
@@ -762,7 +763,7 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
     use crate::dxso::{VariantFlags, VariantKey};
 
     // The pre-canonical struct declaration, retained to pin its derived hash
-    // sequence, with the linked-input mask the canonical hash appends last.
+    // sequence, with the fields the canonical hash appends behind it.
     #[derive(Hash)]
     struct OriginalVariant {
         alpha_func: u8,
@@ -781,6 +782,7 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
         sample_mask: u8,
         flags: VariantFlags,
         linked_input_mask: u8,
+        multisampled: u8,
     }
     struct HashBytes(Vec<u8>);
     impl Hasher for HashBytes {
@@ -808,6 +810,7 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
         sample_mask: 13,
         flags: VariantFlags::FLAT_SHADE,
         linked_input_mask: 14,
+        multisampled: 1,
     };
     let current = VariantKey {
         linked_input_mask: original.linked_input_mask,
@@ -826,6 +829,8 @@ fn canonical_variant_hash_preserves_all_original_fields_in_order() {
         color_out_mask: original.color_out_mask,
         sample_mask: original.sample_mask,
         flags: original.flags,
+        multisampled: original.multisampled,
+        reserved: 0,
     };
     let mut expected = HashBytes(Vec::new());
     original.hash(&mut expected);

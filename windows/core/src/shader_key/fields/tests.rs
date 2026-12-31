@@ -104,6 +104,8 @@ fn the_variant_keeps_its_tags() {
         color_out_mask: 14,
         sample_mask: 15,
         flags: VariantFlags::all(),
+        multisampled: 1,
+        reserved: 0,
     };
     let bytes = written(|fields| write_variant(fields, key));
     assert_eq!(
@@ -125,6 +127,7 @@ fn the_variant_keeps_its_tags() {
             &[14],
             &[15],
             &[VariantFlags::all().bits()],
+            &[1],
         ])
     );
     assert_eq!(FieldReader::read_all(&bytes, read_variant), Some(key));
@@ -266,6 +269,10 @@ fn an_unknown_tag_or_flag_refuses_the_key() {
         read_vertex(&field(1, &[0, 0x04])).is_none(),
         "the free flag bit 10"
     );
+    let read_pixel = |bytes: &[u8]| FieldReader::read_all(bytes, read_variant);
+    assert!(read_pixel(&field(17, &[1])).is_some());
+    assert!(read_pixel(&field(17, &[2])).is_none(), "one or several");
+    assert!(read_pixel(&field(18, &[1])).is_none(), "unknown tag");
     let stage = |flags| field(1, &field(0, &field(7, &[flags])));
     assert!(FieldReader::read_all(&stage(0b11), read_fixed_pixel).is_some());
     assert!(

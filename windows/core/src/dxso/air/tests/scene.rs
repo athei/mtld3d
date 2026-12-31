@@ -616,7 +616,7 @@ fn primary_vertex_stage(twin: &str) -> String {
         if !["position", "point_size", "fog_z"].contains(name) {
             let _ = writeln!(
                 source,
-                "    out.{name} = float4(id == 0, id == 1, id == 2, 1);"
+                "    out.{name} = float4(id == 0, id == 1, id == 2, id == 0);"
             );
         }
     }
@@ -633,6 +633,8 @@ pub struct Pixel {
 }
 
 /// Draw a triangle whose corners have a primary colour each in every varying.
+///
+/// The fourth lane of a varying is as the first.
 ///
 /// `None` without a Metal device.
 pub fn draw_primaries(

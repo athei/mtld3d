@@ -4,19 +4,19 @@ use super::{
     super::{
         super::{
             VariantFlags, VariantKey,
-            ir::{DeclUsage, DxsoProgram, RegKind, Register, ShaderType},
+            ir::{DxsoProgram, RegKind, Register, ShaderType},
             link::{MAX_LINKED_INPUTS, Semantic},
         },
         AirError, Argument, Buffer, FunctionBuilder, Stage, Value,
         linkage::{COLOR, FIXED, POINT_SIZE, POSITION, TEXCOORD, fixed_member},
         parts::{Lanes, lanes, member, zero_vector},
-        pixel_stage::{BOTH_COLORS, COLORS, End, Results, Varyings},
+        pixel_stage::{COLORS, End, Results, Varyings},
         sampling::{self, Samplers, Tables},
     },
     FILE, Interface, Lowering, Source, TEMPS, Usage, Workspace,
     constants::{Buffers, Constants},
     hidden_zero,
-    linkage::elements,
+    linkage::{Element, elements},
     sample,
     sm1::ModelOne,
 };
@@ -26,6 +26,9 @@ use crate::dxso::LOG_TARGET;
 pub const DEPTH: usize = COLORS;
 /// The place of the first texture register of model 1, behind the depth.
 pub const TEXTURES: usize = DEPTH + 1;
+
+/// The members of both colours, one bit each.
+const BOTH_COLORS: u32 = 0b11 << COLOR;
 
 /// Brings the position of a pixel, at most the width of a target, to one half or less.
 const ROUND_SHARE: f32 = 0.5 / 16384.0;
@@ -77,9 +80,9 @@ pub fn lower<'a>(
 
     let builder = &mut *workspace.builder;
     builder.begin(Stage::Pixel);
-    let mut varyings = Varyings::declare(builder, variant, centroids(program));
+    let mut varyings = Varyings::declare(builder, variant, centroids(program, variant));
     let extras = if program.major == 3 {
-        Extras::declare(builder, program, variant.linked_input_mask)
+        Extras::declare(builder, program, variant)
     } else {
         Extras([None; MAX_LINKED_INPUTS])
     };
@@ -148,21 +151,41 @@ pub fn lower<'a>(
     Ok(())
 }
 
+/// Whether the shader has an input D3D9 keeps to the covered part of a pixel.
+///
+/// Without one its AIR is the same for a target with several samples per
+/// pixel. Model 1 has no `_centroid` and reads its colours at the centre.
+#[must_use]
+pub fn reads_covered_inputs(program: &DxsoProgram) -> bool {
+    program.shader_type == ShaderType::Pixel
+        && program.major >= 2
+        && (program.reads_color_input() || covered(program).next().is_some())
+}
+
+/// The declarations of inputs to keep to the covered part of a pixel.
+///
+/// Model 2 reads its colours by number, so they are not among them.
+fn covered(program: &DxsoProgram) -> impl Iterator<Item = Element> {
+    let kind = if program.major == 2 {
+        RegKind::Addr
+    } else {
+        RegKind::Input
+    };
+    elements(program).filter(move |element| element.reg.kind == kind && element.is_covered())
+}
+
 /// The fixed members the shader reads at a covered place of the pixel, one bit each.
 ///
-/// Those are both colours and what a declaration asks for with `_centroid`.
-/// Metal interpolates a semantic in one way, so one declaration of several is
-/// enough. A register with several semantics has each of them in its own way.
-/// Model 1 has no such modifier and reads its colours at the centre.
-fn centroids(program: &DxsoProgram) -> u32 {
-    if program.major < 2 {
+/// With one sample that place is the centre, and Metal takes longer to find
+/// it. Metal interpolates a semantic in one way, so one declaration of several
+/// is enough. A register with several semantics has each of them in its own way.
+fn centroids(program: &DxsoProgram, variant: VariantKey) -> u32 {
+    if variant.multisampled == 0 || program.major < 2 {
         return 0;
     }
-    let declared = elements(program).filter(|element| element.is_centroid);
-    let members = declared.filter_map(|element| match element.reg.kind {
-        RegKind::Input if program.major > 2 => fixed_member(element.semantic),
-        RegKind::Addr if program.major == 2 => Some(TEXCOORD + usize::from(element.reg.index)),
-        _ => None,
+    let members = covered(program).filter_map(|element| match element.reg.kind {
+        RegKind::Addr => Some(TEXCOORD + usize::from(element.reg.index)),
+        _ => fixed_member(element.semantic),
     });
     let members = members.filter(|&member| member < FIXED);
     members.fold(BOTH_COLORS, |all, member| all | 1 << member)
@@ -170,7 +193,7 @@ fn centroids(program: &DxsoProgram) -> u32 {
 
 impl Extras {
     /// Add the semantics the vertex shader writes.
-    fn declare(builder: &mut FunctionBuilder, program: &DxsoProgram, linked_mask: u8) -> Self {
+    fn declare(builder: &mut FunctionBuilder, program: &DxsoProgram, variant: VariantKey) -> Self {
         let mut extras = Self([None; MAX_LINKED_INPUTS]);
         let mut len = 0;
         for element in elements(program) {
@@ -185,9 +208,9 @@ impl Extras {
                 );
                 return extras;
             };
-            let is_linked = linked_mask & (1 << len) != 0;
-            let is_centroid = semantic.usage() == DeclUsage::Color
-                || elements(program).any(|other| other.semantic == semantic && other.is_centroid);
+            let is_linked = variant.linked_input_mask & (1 << len) != 0;
+            let is_centroid = variant.multisampled != 0
+                && covered(program).any(|other| other.semantic == semantic);
             let value = is_linked.then(|| {
                 builder.argument(if is_centroid {
                     Argument::CentroidVarying(semantic)

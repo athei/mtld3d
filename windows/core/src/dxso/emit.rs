@@ -254,6 +254,17 @@ pub struct VariantKey {
     ///
     /// See [`VariantFlags`].
     pub flags: VariantFlags,
+    /// 1 for a shader in AIR drawn into a target with several samples per pixel, 0 otherwise.
+    ///
+    /// The AIR emitter then keeps the inputs D3D9 names to the covered part of
+    /// a pixel, which costs GPU time and with one sample changes nothing. The
+    /// encoder sets it from the bound target, for a pixel shader that has such
+    /// an input. The MSL emitter reads every input at the centre and never
+    /// this field. A byte of its own, since [`VariantFlags`] is full. Part of
+    /// the PS cache key.
+    pub multisampled: u8,
+    /// Fills the record up to its alignment; always zero and never stored.
+    pub reserved: u8,
 }
 
 impl VariantKey {
@@ -275,6 +286,8 @@ impl VariantKey {
         color_out_mask: 0,
         sample_mask: 0,
         flags: VariantFlags::empty(),
+        multisampled: 0,
+        reserved: 0,
     };
 }
 
@@ -303,6 +316,7 @@ impl core::hash::Hash for VariantKey {
         core::hash::Hash::hash(&self.sample_mask, state);
         core::hash::Hash::hash(&self.flags, state);
         core::hash::Hash::hash(&self.linked_input_mask, state);
+        core::hash::Hash::hash(&self.multisampled, state);
     }
 }
 

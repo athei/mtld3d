@@ -443,7 +443,7 @@ fn emit(ps: &DxsoProgram, key: VariantKey) -> String {
 ///
 /// Destructures the key without a rest pattern, so a field added to
 /// `VariantKey` fails to compile here until the sweep below covers it.
-fn key_fields(key: &VariantKey) -> [(&'static str, u32); 16] {
+fn key_fields(key: &VariantKey) -> [(&'static str, u32); 17] {
     let VariantKey {
         alpha_func,
         fog_mode,
@@ -461,6 +461,8 @@ fn key_fields(key: &VariantKey) -> [(&'static str, u32); 16] {
         color_out_mask,
         sample_mask,
         flags,
+        multisampled,
+        reserved: _,
     } = *key;
     [
         ("alpha_func", u32::from(alpha_func)),
@@ -479,6 +481,7 @@ fn key_fields(key: &VariantKey) -> [(&'static str, u32); 16] {
         ("color_out_mask", u32::from(color_out_mask)),
         ("sample_mask", u32::from(sample_mask)),
         ("flags", u32::from(flags.bits())),
+        ("multisampled", u32::from(multisampled)),
     ]
 }
 
@@ -693,7 +696,8 @@ fn draw_states(ps: &DxsoProgram) -> Vec<VariantKey> {
                     ..base
                 })
                 .to_vec(),
-            "sample_mask" => Vec::new(),
+            // The MSL never depends on the second; a test of its own compares the AIR.
+            "sample_mask" | "multisampled" => Vec::new(),
             "flags" => VariantFlags::all()
                 .iter()
                 .flat_map(|flag| {
@@ -892,6 +896,13 @@ fn each_program_records_what_it_reads() {
         assert_eq!(reads.projected_mask, projected, "{name}: projected stages");
         assert_eq!(reads.color_out_keep, color_keep, "{name}: colour bits");
         assert_eq!(reads.unread_flags, unread, "{name}: unread flags");
+        // Model 1 has no `_centroid`, and no program here declares one.
+        let is_covered = !unread.contains(VariantFlags::FLAT_SHADE) && !name.starts_with("ps_1");
+        assert_eq!(
+            reads.multisampled_keep,
+            u8::from(is_covered),
+            "{name}: samples"
+        );
     }
 }
 

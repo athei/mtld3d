@@ -2069,6 +2069,8 @@ fn emits_alpha_test_discard() {
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
+        multisampled: 0,
+        reserved: 0,
     };
     let msl = emit_pair_for_tests(&vs, &ps, variant);
     assert!(
@@ -2103,6 +2105,8 @@ fn emits_fog_blend_on_buffer_13_when_enabled() {
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
+        multisampled: 0,
+        reserved: 0,
     };
     let msl = emit_pair_for_tests(&vs, &ps, variant);
     assert!(
@@ -2219,6 +2223,8 @@ fn omits_alpha_test_when_always() {
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
+        multisampled: 0,
+        reserved: 0,
     };
     let msl = emit_pair_for_tests(&vs, &ps, variant);
     assert!(!msl.contains("discard_fragment()"), "{msl}");

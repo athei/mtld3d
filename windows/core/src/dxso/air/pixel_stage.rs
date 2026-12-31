@@ -17,13 +17,6 @@ use crate::dxso::LOG_TARGET;
 /// Render targets a pixel stage writes.
 pub const COLORS: usize = 4;
 
-/// The members of both colours, one bit each.
-///
-/// By the text of D3D9 a colour keeps to the covered part of a pixel from
-/// `ps_2_0` on. The texture stages take theirs alike, which the devices of
-/// Microsoft do not agree on.
-pub const BOTH_COLORS: u32 = 0b11 << COLOR;
-
 /// Texture coordinates a point sprite replaces.
 const SPRITE_COORDINATES: usize = 8;
 

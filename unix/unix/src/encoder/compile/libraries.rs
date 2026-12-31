@@ -21,7 +21,7 @@
 use mtld3d_core::{
     build_index::BuildIndex,
     draw_data::{FixedPsSource, FixedVsSource, ProgrammablePsSource, ProgrammableVsSource},
-    dxso::{FfPsKey, FfVsKey, VariantKey, VsSamplerKinds},
+    dxso::{FfPsKey, FfVsKey, VariantKey, VsSamplerKinds, air},
     ids::ProgramId,
 };
 use mtld3d_shared::MetalHandle;
@@ -471,6 +471,7 @@ fn refill_ps(slot: &mut Option<CanonicalPs>, record: &FixedPsSource, address: us
     } else {
         let key = record.key.canonical();
         let (sampled_stage_mask, constant_rows) = (key.sampled_stage_mask(), key.constant_rows());
+        let limits_colors = air::limits_colors(&key);
         *slot = Some(CanonicalPs {
             record: address,
             raw: record.key.clone(),
@@ -478,8 +479,9 @@ fn refill_ps(slot: &mut Option<CanonicalPs>, record: &FixedPsSource, address: us
                 key,
                 sampled_stage_mask,
                 constant_rows,
+                limits_colors,
                 bump_env: record.bump_env,
-                reserved: [0; 2],
+                reserved: [0; 1],
             },
         });
     }
@@ -523,12 +525,12 @@ fn ps_record(source: PsSourceView<'_>) -> usize {
     }
 }
 
-/// The 24 bytes of a variant key as three words; equal words mean equal keys.
+/// The 26 bytes of a variant key as four words; equal words mean equal keys.
 ///
 /// Field order and widths follow the `repr(C)` layout, so the backend reads
 /// each word with one load. The destructuring names every field, so a field
 /// added to the key fails to compile here instead of escaping the compare.
-fn variant_words(variant: &VariantKey) -> [u64; 3] {
+fn variant_words(variant: &VariantKey) -> [u64; 4] {
     let VariantKey {
         alpha_func,
         fog_mode,
@@ -546,6 +548,8 @@ fn variant_words(variant: &VariantKey) -> [u64; 3] {
         color_out_mask,
         sample_mask,
         flags,
+        multisampled,
+        reserved,
     } = variant;
     [
         u64::from(*alpha_func)
@@ -564,6 +568,7 @@ fn variant_words(variant: &VariantKey) -> [u64; 3] {
             | u64::from(*color_out_mask) << 40
             | u64::from(*sample_mask) << 48
             | u64::from(flags.bits()) << 56,
+        u64::from(*multisampled) | u64::from(*reserved) << 8,
     ]
 }
 

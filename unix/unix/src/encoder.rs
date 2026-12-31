@@ -49,7 +49,7 @@ use mtld3d_core::{
     scratch::ScratchArena,
     shader_cache::{self, ShaderRecordRef},
     shader_compile_stats::{self, CompileStats},
-    shader_emit::ShaderEmitter,
+    shader_emit::{ShaderEmitter, ShaderLanguage},
     stretch_rect::StretchRegion,
     texture_versions::{
         TexelRect, TextureVersions, UploadFootprint, VersionBudget, VersionShape,
@@ -1729,6 +1729,7 @@ impl FrameEncoder {
                 // target feeding kept content from being left out.
                 let mut pass_state = PassState::new();
                 pass_state.record_pass_reads(flags.contains(FrameEncoderFlags::ASYNC_COMPILE));
+                pass_state.key_sample_count(config.shader_language == ShaderLanguage::Air);
                 pass_state
             },
             last_bound: LastBoundCache::new(),
@@ -3812,6 +3813,11 @@ impl FrameEncoder {
     /// `rasterSampleCount` to match the pass's attachments.
     pub const fn current_color_sample_count(&self) -> u8 {
         self.pass_state.current_color_sample_count()
+    }
+
+    /// The `VariantKey::multisampled` of a draw into the bound target, always 0 under MSL.
+    pub const fn multisampled_key(&self) -> u8 {
+        self.pass_state.multisampled_key()
     }
 
     /// Whether the currently bound color RT's D3D format has a real alpha channel.

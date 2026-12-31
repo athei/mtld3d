@@ -1291,6 +1291,8 @@ fn programmable_ps_emits_fog_blend_when_variant_fog_mode_set() {
         tt_projected_mask: 0,
         color_out_mask: 0,
         flags: VariantFlags::empty(),
+        multisampled: 0,
+        reserved: 0,
     };
     let msl = emit_pair_for_tests(&trivial_passthrough_vs(), &red_constant_ps(), variant);
     assert!(

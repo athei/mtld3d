@@ -3,15 +3,20 @@
 //! A triangle can cover some of the samples of a pixel and miss its centre.
 //! Interpolated to the centre, an input then leaves the range of the three
 //! corners. D3D9 keeps the colours from `ps_2_0` on and every input declared
-//! with `_centroid` to the covered part.
+//! with `_centroid` to the covered part. The variant says whether the target
+//! has several samples.
 
 use super::{
     program::{ADD, Reg, a},
     *,
 };
-use crate::dxso::air::tests::{
-    metal::SAMPLES,
-    scene::{Pixel, PixelShader},
+use crate::dxso::{
+    ProgramReads,
+    air::tests::{
+        metal::SAMPLES,
+        scene::{Pixel, PixelShader},
+    },
+    emit::emit_ps_programmable,
 };
 
 /// Where a lane of an input is read.
@@ -53,9 +58,11 @@ fn check(name: &str, pixels: &[Pixel], places: [Place; 3], result: impl Fn(f32) 
     assert!(missed > 5, "{name}: {missed} lanes outside the triangle");
 }
 
-fn pixels(shader: &PixelShader<'_>, variant: VariantKey) -> Option<Vec<Pixel>> {
-    let inputs = Inputs::new(1);
-    scene::draw_primaries(&mut Emitter::new(), shader, variant, &inputs).expect("AIR")
+/// What `program` draws into a target with several samples, with the key such a draw has.
+fn pixels(program: &DxsoProgram) -> Option<Vec<Pixel>> {
+    let variant = ProgramReads::of(program).narrow_ps_variant(SEVERAL_SAMPLES);
+    let (shader, inputs) = (PixelShader::Program(program), Inputs::new(1));
+    scene::draw_primaries(&mut Emitter::new(), &shader, variant, &inputs).expect("AIR")
 }
 
 /// Copies an input into the only target.
@@ -139,18 +146,20 @@ fn cases() -> Vec<(&'static str, Program, [Place; 3])> {
     ]
 }
 
-/// The variant for a vertex stage that writes every extra input.
-fn linked() -> VariantKey {
-    VariantKey {
-        linked_input_mask: 0b1111,
-        ..VariantKey::default()
-    }
-}
+/// The variant for a vertex stage that writes every extra input, with one sample per pixel.
+const LINKED: VariantKey = VariantKey {
+    linked_input_mask: 0b1111,
+    ..VariantKey::DEFAULT
+};
+const SEVERAL_SAMPLES: VariantKey = VariantKey {
+    multisampled: 1,
+    ..LINKED
+};
 
 #[test]
 fn an_input_is_read_where_its_declaration_says() {
     for (name, program, places) in cases() {
-        let Some(pixels) = pixels(&PixelShader::Program(&program.parse()), linked()) else {
+        let Some(pixels) = pixels(&program.parse()) else {
             return;
         };
         check(name, &pixels, places, |lane| lane);
@@ -165,7 +174,7 @@ fn model_1_reads_its_colors_at_the_center() {
     for (minor, index) in [(1, 0), (1, 1), (4, 0), (4, 1)] {
         let program = Program::pixel_1(minor).define(0, [0.25; 4]);
         let program = program.op(ADD, r(0).all(), &[v(index).read(), c(0).read()]);
-        let Some(pixels) = pixels(&PixelShader::Program(&program.parse()), linked()) else {
+        let Some(pixels) = pixels(&program.parse()) else {
             return;
         };
         let name = format!("ps_1_{minor} v{index}");
@@ -181,7 +190,7 @@ fn one_sample_is_the_center() {
             let result = scene::compare_pixel(
                 &mut Emitter::new(),
                 &program.parse(),
-                linked(),
+                SEVERAL_SAMPLES,
                 &Inputs::new(seed),
             );
             let Some(comparison) = result.expect("AIR") else {
@@ -197,4 +206,34 @@ fn one_sample_is_the_center() {
             );
         }
     }
+}
+
+/// Only a shader with an input to keep to the covered part has a variant for several samples.
+///
+/// The draws above have the key narrowed here.
+#[test]
+fn a_shader_keys_the_samples_only_where_its_module_depends_on_them() {
+    let model_1 = copy_of_model_1();
+    let constant = Program::pixel(3).op(program::MOV, oc(0).all(), &[c(0).read()]);
+    let others = [("ps_1_4", model_1, CENTER), ("constant", constant, CENTER)];
+    let mut emitter = Emitter::new();
+    for (name, program, places) in cases().into_iter().chain(others) {
+        let program = program.parse();
+        // A declaration counts whether or not an instruction reads the register.
+        let is_covered = places.contains(&Place::Covered) || name.ends_with("t0_centroid");
+        let narrowed = ProgramReads::of(&program).narrow_ps_variant(SEVERAL_SAMPLES);
+        assert_eq!(narrowed.multisampled, u8::from(is_covered), "{name}");
+        let [one, several] = [LINKED, narrowed].map(|variant| {
+            let module = emitter.pixel(&program, variant).expect("AIR");
+            module.bytes().to_vec()
+        });
+        assert_eq!(one != several, is_covered, "{name}");
+        let [one, several] = [LINKED, SEVERAL_SAMPLES]
+            .map(|variant| emit_ps_programmable(&program, variant).expect("MSL"));
+        assert_eq!(one, several, "{name}: the MSL depends on the samples");
+    }
+}
+
+fn copy_of_model_1() -> Program {
+    Program::pixel_1(4).op(program::MOV, r(0).all(), &[v(0).read()])
 }

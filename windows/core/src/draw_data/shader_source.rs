@@ -145,7 +145,12 @@ pub struct FixedPsSource {
     /// Set from the raw stage states, so it may hold for a shader that reads
     /// no bump-environment uniform; the draw then binds the uniform unread.
     pub bump_env: bool,
-    pub reserved: [u8; 2],
+    /// Whether the AIR of the key depends on [`VariantKey::multisampled`].
+    ///
+    /// The encoder fills it in its copy, as [`crate::dxso::air::limits_colors`]
+    /// of the canonical key. The API thread sends `false`.
+    pub limits_colors: bool,
+    pub reserved: [u8; 1],
 }
 
 impl FixedPsSource {
