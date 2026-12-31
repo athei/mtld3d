@@ -8,7 +8,9 @@ use super::{
     super::{
         super::{
             image::{attribute_floats, number},
-            program::{ADD, CMP, MOV, Program, Reg, VFACE, a, c, o, oc, od, ot, raster, v},
+            program::{
+                ADD, CMP, Dst, MAD, MOV, Program, Reg, VFACE, a, c, o, oc, od, ot, r, raster, v,
+            },
         },
         APART, COLORS, Inputs, PIXEL_SIZE, Varyings, cover, varying_name,
     },
@@ -23,6 +25,8 @@ pub const VERTEX_FLOATS: usize = 64;
 const ROWS: usize = 15;
 /// The constant of a stage here that holds zero, one and minus one.
 const NUMBERS: u32 = 20;
+/// The constants that make the coordinate of a sprite of a position: a factor and a summand.
+const SPRITE: [u32; 2] = [21, 22];
 
 /// A vertex stage with the vertices it reads.
 pub struct Placed {
@@ -77,7 +81,15 @@ fn element(float: usize, usage: DeclUsage, index: u8) -> D3DVERTEXELEMENT9 {
 /// An input the varyings do not carry is zero, as the project has it. The
 /// outputs of model 3 lie in registers as the inputs do, since the reference
 /// rasterizer loses its device over other layouts.
-pub fn feeding(program: &DxsoProgram, varyings: &Varyings, inputs: &Inputs) -> Placed {
+///
+/// A point sprite is two triangles whose vertices are the one of the point. Its
+/// texture coordinates go from zero to one over the target.
+pub fn feeding(
+    program: &DxsoProgram,
+    varyings: &Varyings,
+    inputs: &Inputs,
+    is_sprite: bool,
+) -> Placed {
     let place = |name: &str| varyings.0.iter().position(|(member, _)| member == name);
     let source = |name: &str| {
         let Some(number) = place(name) else {
@@ -96,6 +108,23 @@ pub fn feeding(program: &DxsoProgram, varyings: &Varyings, inputs: &Inputs) -> P
         shader = shader.define(index, [offset; 4]);
     }
     shader = shader.define(NUMBERS, [0.0; 4]);
+    // D3D9 has the centre of a pixel at its first corner, so the vertices are off by it.
+    let half = 1.0 / number(PIXEL_SIZE);
+    if is_sprite {
+        let middle = half.mul_add(0.5, 0.5);
+        shader = shader
+            .define(SPRITE[0], [0.5, -0.5, 0.0, 0.0])
+            .define(SPRITE[1], [middle, middle, 0.0, 0.0])
+            .op(MOV, r(0).all(), &[c(SPRITE[0]).read()]);
+    }
+    let sprite = [v(0).read(), r(0).read(), c(SPRITE[1]).read()];
+    let fed = |shader: Program, name: &str, to: Dst| {
+        if is_sprite && name.starts_with("texcoord") {
+            shader.op(MAD, to, &sprite)
+        } else {
+            shader.op(ADD, to, &source(name))
+        }
+    };
     if major == 3 {
         shader = shader.declare(DeclUsage::Position, 0, o(0).all());
         let outputs: Vec<_> = semantics(program, RegKind::Input).collect();
@@ -106,17 +135,15 @@ pub fn feeding(program: &DxsoProgram, varyings: &Varyings, inputs: &Inputs) -> P
         shader = shader.op(MOV, o(0).all(), &[v(0).read()]);
         for (semantic, register, lanes) in outputs {
             let to = o(u32::from(register) + 1).write(lanes.into());
-            shader = shader.op(ADD, to, &source(&varying_name(semantic)));
+            shader = fed(shader, &varying_name(semantic), to);
         }
     } else {
         shader = shader.op(MOV, raster(0).all(), &[v(0).read()]);
         for index in 0..8 {
-            let source = source(&format!("texcoord{index}"));
-            shader = shader.op(ADD, ot(index).all(), &source);
+            shader = fed(shader, &format!("texcoord{index}"), ot(index).all());
         }
         for index in 0..2 {
-            let source = source(&format!("color{index}"));
-            shader = shader.op(ADD, od(index).all(), &source);
+            shader = fed(shader, &format!("color{index}"), od(index).all());
         }
     }
     let mut elements = vec![element(0, DeclUsage::Position, 0)];
@@ -125,9 +152,15 @@ pub fn feeding(program: &DxsoProgram, varyings: &Varyings, inputs: &Inputs) -> P
         element(row * 4, DeclUsage::Texcoord, index)
     }));
     elements.push(D3DDECL_END);
-    // D3D9 has the centre of a pixel at its first corner.
     let mut vertices = cover(inputs, false);
-    let half = 1.0 / number(PIXEL_SIZE);
+    if is_sprite {
+        let point = cover(inputs, true);
+        for vertex in vertices.chunks_mut(VERTEX_FLOATS) {
+            let place = [vertex[0] / vertex[3], vertex[1] / vertex[3]];
+            vertex.copy_from_slice(&point);
+            vertex[..2].copy_from_slice(&place);
+        }
+    }
     for vertex in vertices.chunks_mut(VERTEX_FLOATS) {
         let w = vertex[3];
         vertex[0] = half.mul_add(-w, vertex[0]);

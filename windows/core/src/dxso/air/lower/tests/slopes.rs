@@ -430,7 +430,7 @@ fn the_inputs_of_model_2_have_theirs() {
     let start = || {
         let program = Program::pixel(2).sampler(0, TextureType::Texture2D);
         (0..4).fold(program, |program, index| {
-            program.declare(DeclUsage::Texcoord, 0, a(index).all())
+            program.declare(DeclUsage::Position, 0, a(index).all())
         })
     };
     let around: Around =

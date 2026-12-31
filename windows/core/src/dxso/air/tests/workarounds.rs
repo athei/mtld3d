@@ -22,7 +22,7 @@ use super::{
         POW, Program, REP, Reg, SETP, SGE, SLT, Src, TEXKILL, TEXLD, TEXLDD, a, boolean, c, int,
         oc, ot, r, raster, s, v,
     },
-    scene::{self, Inputs, is_close},
+    scene::{self, Inputs, is_apart, is_close},
 };
 use crate::dxso::{DeclUsage, TextureType, VariantFlags};
 
@@ -205,7 +205,7 @@ fn texel() -> Program {
         .sampler(0, TextureType::Texture2D);
     (0..3)
         .fold(program, |program, index| {
-            program.declare(DeclUsage::Texcoord, 0, a(index).all())
+            program.declare(DeclUsage::Position, 0, a(index).all())
         })
         .op(TEXLD, VALUE.all(), &[a(0).read(), s(0).read()])
         .op(MOV, YES.all(), &[a(1).read()])
@@ -533,8 +533,8 @@ fn unused_loop(name: &'static str, count: u32) -> Row {
         .define(9, [0.0; 4])
         .define_int(4, [2, 0, 0, 0])
         .sampler(0, TextureType::Texture2D)
-        .declare(DeclUsage::Texcoord, 0, a(0).all())
-        .declare(DeclUsage::Color, 0, v(0).all())
+        .declare(DeclUsage::Position, 0, a(0).all())
+        .declare(DeclUsage::Position, 0, v(0).all())
         .op(MOV, r(0).all(), &[a(0).read()])
         .op(MOV, r(2).all(), &[c(9).read()])
         .op(SETP | GREATER, P0.all(), &[v(0).read(), c(9).read()])
@@ -674,6 +674,12 @@ fn drawn(shader: &Shader, case: &Case) -> Vec<Vec<Lanes>> {
 /// Draw a case and name the first result that is not the expected one.
 fn check(shader: &Shader, case: &Case) -> Result<(), String> {
     let results = drawn(shader, case);
+    let compared = results.iter().take(case.expected.len());
+    let lanes = compared.flatten().flatten();
+    let apart = lanes.filter(|&&lane| is_apart(lane)).count();
+    if apart > 0 {
+        println!("NOT JUDGED: {apart} lanes of a workaround");
+    }
     for (number, (drawn, expected)) in results.iter().zip(&case.expected).enumerate() {
         for (place, (drawn, expected)) in drawn.iter().zip(expected).enumerate() {
             let is_right = drawn.iter().zip(expected).all(|(&drawn, &expected)| {

@@ -113,7 +113,8 @@ fn pixels_of(
 ) -> Result<Targets, String> {
     let written = program.color_out_mask() & (variant.color_out_mask | 1);
     let varyings = PixelShader::Program(program).varyings(variant);
-    let feed = feeding(program, &varyings, inputs);
+    let is_sprite = variant.flags.contains(VariantFlags::POINT_SPRITE);
+    let feed = feeding(program, &varyings, inputs, is_sprite);
     let bound = |slot| bound_sampler_type(variant, slot);
     let shader = declared_as_bound(program.bytecode(), &bound);
     let images = std::array::from_fn(|slot| {
@@ -141,7 +142,12 @@ fn pixels_of(
     // Refusals of shaders whose state is not drawn count too.
     let devices = Devices::new();
     devices.accept(&draw)?;
-    if drawable_variant(variant) != variant {
+    // A sprite is drawn as triangles.
+    let as_triangles = VariantKey {
+        flags: variant.flags - VariantFlags::POINT_SPRITE,
+        ..variant
+    };
+    if drawable_variant(variant) != as_triangles {
         return Err("a state D3D9 has outside the shader".to_owned());
     }
     if let Some(exception) = of_shader(program, inputs) {
@@ -273,7 +279,7 @@ impl Probe {
             .collect();
         let devices = Devices::new();
         for Measured { stage, program } in measuring(program.major, &varyings) {
-            let feed = feeding(&program, &varyings, inputs);
+            let feed = feeding(&program, &varyings, inputs, false);
             let draw = Draw {
                 vertex: &feed.shader,
                 pixel: &stage.shader,
