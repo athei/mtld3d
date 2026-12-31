@@ -298,7 +298,7 @@ impl Instruction {
     }
 
     /// The registers the instruction names: its destination, then its sources.
-    fn registers(&self) -> impl Iterator<Item = Register> + '_ {
+    pub(super) fn registers(&self) -> impl Iterator<Item = Register> + '_ {
         self.dst
             .iter()
             .map(|dst| dst.reg)

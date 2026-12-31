@@ -6,8 +6,8 @@ use mtld3d_types::{
 };
 
 use super::{
-    super::{VariantFlags, VariantKey},
-    Argument, Buffer, FloatCompare, FunctionBuilder, Intrinsic, Output, Value,
+    super::{VariantFlags, VariantKey, link::MAX_LINKED_INPUTS},
+    Argument, Buffer, FloatCompare, FunctionBuilder, IntCompare, Intrinsic, Output, Ty, Value,
     linkage::{COLOR, FIXED, FOG, POSITION, TEXCOORD, fixed_varyings},
     parts::{Lanes, discard_where, load_row},
     sampling::Tables,
@@ -16,6 +16,9 @@ use crate::dxso::LOG_TARGET;
 
 /// Render targets a pixel stage writes.
 pub const COLORS: usize = 4;
+
+/// The most varyings a stage can interpolate itself.
+const MAX_PULLED: usize = FIXED + MAX_LINKED_INPUTS;
 
 /// Texture coordinates a point sprite replaces.
 const SPRITE_COORDINATES: usize = 8;
@@ -47,11 +50,10 @@ pub struct Results<'a> {
 impl Varyings {
     /// Add the position and the fixed varyings.
     ///
-    /// The members in `centroids`, one bit each, are interpolated to a place
-    /// of the pixel the triangle covers and never leave the range of its
-    /// corners. The others are those of the centre, which the triangle can
-    /// miss with multisampling.
-    pub fn declare(builder: &mut FunctionBuilder, variant: VariantKey, centroids: u32) -> Self {
+    /// The members in `covered`, one bit each, are addresses until
+    /// [`pull_covered`] has interpolated them. The others are the values of the
+    /// centre, which the triangle can miss with multisampling.
+    pub fn declare(builder: &mut FunctionBuilder, variant: VariantKey, covered: u32) -> Self {
         let position = builder.argument(Argument::Position);
         let mut members = [position; FIXED];
         let is_flat = variant.flags.contains(VariantFlags::FLAT_SHADE);
@@ -59,8 +61,8 @@ impl Varyings {
             let is_color = (COLOR..FOG).contains(&member);
             members[member] = builder.argument(if is_flat && is_color {
                 Argument::FlatVarying(semantic)
-            } else if centroids & (1 << member) != 0 {
-                Argument::CentroidVarying(semantic)
+            } else if covered & (1 << member) != 0 {
+                Argument::PulledVarying(semantic)
             } else {
                 Argument::Varying(semantic)
             });
@@ -79,6 +81,56 @@ impl Varyings {
         let [x, y] = [0, 1].map(|lane| builder.extract(point, lane));
         let coordinate = builder.vector(&[x, y, zero, zero]);
         self.members[TEXCOORD..][..SPRITE_COORDINATES].fill(coordinate);
+    }
+}
+
+/// Interpolate the varyings among `inputs` that are addresses, and put the values there.
+///
+/// A value is that of a place the triangle covers and never leaves the range
+/// of its corners. If it covers every sample, that place is the centre, as
+/// `air.centroid` has it too. Metal takes much longer for the other places,
+/// so only the pixels of an edge ask for one.
+///
+/// The arguments of the function end here.
+pub fn pull_covered<'a>(
+    builder: &mut FunctionBuilder,
+    inputs: impl Iterator<Item = &'a mut Value>,
+) {
+    let mut pulled = [const { None }; MAX_PULLED];
+    for (place, input) in pulled
+        .iter_mut()
+        .zip(inputs.filter(|input| builder.ty(**input) == Ty::Interpolant))
+    {
+        *place = Some(input);
+    }
+    if pulled[0].is_none() {
+        return;
+    }
+    let samples = builder.argument(Argument::CoveredSamples);
+    let addresses = pulled.each_ref().map(|input| input.as_deref().copied());
+    let interpolate = |builder: &mut FunctionBuilder, intrinsic| {
+        addresses.map(|address| address.map(|address| builder.call(intrinsic, &[address])))
+    };
+    let centers = interpolate(builder, Intrinsic::InterpolateCenter);
+    let [zero, all] = [0, -1].map(|value| builder.i32(value));
+    let count = builder.call(Intrinsic::SampleCount, &[zero]);
+    let past = builder.shift_left(all, count);
+    let whole = builder.xor(past, all);
+    let is_edge = builder.icmp(IntCompare::NotEqual, samples, whole);
+    let entry = builder.current_block();
+    let [edge, rest] = [entry; 2].map(|dominator| builder.block(dominator));
+    builder.br_if(is_edge, edge, rest);
+    builder.start_block(edge);
+    let covered = interpolate(builder, Intrinsic::InterpolateCentroid);
+    builder.br(rest);
+    builder.start_block(rest);
+    let values = pulled.into_iter().zip(centers.into_iter().zip(covered));
+    for (input, values) in values {
+        if let (Some(input), (Some(center), Some(covered))) = (input, values) {
+            *input = builder.phi(Ty::V4F32, 2);
+            builder.set_source(*input, 0, center, entry);
+            builder.set_source(*input, 1, covered, edge);
+        }
     }
 }
 

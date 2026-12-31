@@ -252,14 +252,17 @@ pub fn draw(
     run(vertex, pixel, (targets, 1), Some(draw))
 }
 
-/// As [`draw`] with [`SAMPLES`] samples per pixel, which are side by side in the result.
+/// As [`draw`] with `count` samples per pixel, which are side by side in the result.
+///
+/// `None` also for a device without targets of that many.
 pub fn draw_samples(
     vertex: &Source<'_>,
     pixel: &Source<'_>,
     targets: &Targets,
+    count: usize,
     draw: &Draw,
 ) -> Option<Vec<Vec<[f32; 4]>>> {
-    run(vertex, pixel, (targets, SAMPLES), Some(draw))
+    run(vertex, pixel, (targets, count), Some(draw))
 }
 
 /// Copies every sample of a target into a buffer, which Metal can do in a shader only.
@@ -297,6 +300,10 @@ fn run(
         eprintln!("no Metal device, skipping the pipeline");
         return None;
     };
+    if !device.supportsTextureSampleCount(per_pixel) {
+        eprintln!("no targets with {per_pixel} samples, skipping the draw");
+        return None;
+    }
     let options = MTLCompileOptions::new();
     options.setLanguageVersion(MTLLanguageVersion::Version2_4);
     options.setPreserveInvariance(true);

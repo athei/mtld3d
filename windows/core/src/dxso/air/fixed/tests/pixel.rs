@@ -396,6 +396,8 @@ fn a_stage_limits_what_it_makes_of_a_color_outside_the_triangle() {
     let mut keeps_alpha = select(D3DTA_TFACTOR);
     keeps_alpha.alpha_op = byte(D3DTOP_DISABLE);
     let by_current = same(D3DTOP_BLENDCURRENTALPHA, constants);
+    let mut to_temp = select(D3DTA_TFACTOR);
+    to_temp.set_result(FfStageResult::Temp);
     for (name, stages) in [
         ("diffuse", vec![select(D3DTA_DIFFUSE)]),
         ("specular", vec![select(D3DTA_SPECULAR)]),
@@ -413,6 +415,16 @@ fn a_stage_limits_what_it_makes_of_a_color_outside_the_triangle() {
         ),
         ("blend by the current alpha", vec![by_current]),
         ("blend by a kept alpha", vec![keeps_alpha, by_current]),
+        (
+            "current behind a temporary result",
+            vec![
+                to_temp,
+                same(
+                    D3DTOP_BLENDCURRENTALPHA,
+                    [D3DTA_TEMP, D3DTA_CONSTANT, D3DTA_CURRENT],
+                ),
+            ],
+        ),
         (
             "interpolation",
             vec![same(

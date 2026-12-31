@@ -1008,6 +1008,22 @@ fn a_projected_stage_the_program_does_not_project_is_dropped() {
     assert_unread(PS_1_1_TEX, projected(0, 0b1), projected(0b1, 0b1));
 }
 
+/// A cascade keys the samples of the target where it limits its colours.
+#[test]
+fn a_cascade_keeps_the_samples_where_it_limits_colors() {
+    let several = VariantKey {
+        multisampled: 1,
+        ..VariantKey::DEFAULT
+    };
+    for limits_colors in [false, true] {
+        let reads = ProgramReads::fixed_function(0, limits_colors);
+        let narrowed = reads.narrow_ps_variant(several);
+        assert_eq!(narrowed.multisampled, u8::from(limits_colors));
+        let one = reads.narrow_ps_variant(VariantKey::DEFAULT);
+        assert_eq!(one.multisampled, 0);
+    }
+}
+
 #[test]
 fn the_vertex_fog_formula_never_reaches_the_pixel_shader() {
     let fog = |fog_mode: u8| VariantKey {

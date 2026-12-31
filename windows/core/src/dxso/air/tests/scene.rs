@@ -616,7 +616,7 @@ fn primary_vertex_stage(twin: &str) -> String {
         if !["position", "point_size", "fog_z"].contains(name) {
             let _ = writeln!(
                 source,
-                "    out.{name} = float4(id == 0, id == 1, id == 2, id == 0);"
+                "    out.{name} = float4(id % 3 == 0, id % 3 == 1, id % 3 == 2, id % 3 == 0);"
             );
         }
     }
@@ -644,32 +644,19 @@ pub fn draw_primaries(
     inputs: &Inputs,
 ) -> Result<Option<Vec<Pixel>>, AirError> {
     const CORNERS: [[f32; 2]; 3] = [[-0.95, -0.9], [0.9, 0.97], [0.2, -0.3]];
+    const W: f32 = 1.0;
     let area = |[a, b, c]: [[f32; 2]; 3]| {
         (b[0] - a[0]).mul_add(c[1] - a[1], -((c[0] - a[0]) * (b[1] - a[1])))
     };
     let air = shader.air(emitter, variant)?;
     let vertex = primary_vertex_stage(&shader.msl(variant));
-    let mut vertices = vec![0.0; CORNERS.len() * VERTEX_FLOATS];
-    for (vertex, [x, y]) in vertices.chunks_mut(VERTEX_FLOATS).zip(CORNERS) {
-        vertex[..4].copy_from_slice(&[x, y, 0.5, 1.0]);
-    }
-    let call = Draw {
-        size: PIXEL_SIZE,
-        vertex: vec![floats(0, &vertices)],
-        pixel: inputs.pixel_buffers(),
-        textures: vec![Image::Varied; SLOTS],
-        points: false,
-    };
-    let targets = Targets {
-        attributes: 0,
-        colors: 1,
-    };
-    let drawn = metal::draw_samples(&Source::Msl(&vertex), &Source::Air(&air), &targets, &call);
-    let Some(drawn) = drawn else {
+    let corners = CORNERS.map(|[x, y]| [x, y, 0.5, W]);
+    let count = metal::SAMPLES;
+    let Some(drawn) = draw_corners(&vertex, &Source::Air(&air), count, &corners, inputs) else {
         return Ok(None);
     };
     let sides = (0..PIXEL_SIZE * PIXEL_SIZE).map(|at| [at % PIXEL_SIZE, at / PIXEL_SIZE]);
-    let pixels = sides.zip(drawn[0].chunks(metal::SAMPLES));
+    let pixels = sides.zip(drawn.chunks(count));
     let pixels = pixels.map(|([x, y], samples)| {
         let place = |at: usize| {
             let at = u8::try_from(at).expect("a small target");
@@ -689,6 +676,73 @@ pub fn draw_primaries(
     Ok(Some(
         pixels.filter(|pixel| !pixel.samples.is_empty()).collect(),
     ))
+}
+
+/// The samples of the first target after a draw of triangles with these corners.
+fn draw_corners(
+    vertex: &str,
+    pixel: &Source<'_>,
+    count: usize,
+    corners: &[[f32; 4]],
+    inputs: &Inputs,
+) -> Option<Vec<[f32; 4]>> {
+    let mut vertices = vec![0.0; corners.len() * VERTEX_FLOATS];
+    for (vertex, corner) in vertices.chunks_mut(VERTEX_FLOATS).zip(corners) {
+        vertex[..4].copy_from_slice(corner);
+    }
+    let call = Draw {
+        size: PIXEL_SIZE,
+        vertex: vec![floats(0, &vertices)],
+        pixel: inputs.pixel_buffers(),
+        textures: vec![Image::Varied; SLOTS],
+        points: false,
+    };
+    let targets = Targets {
+        attributes: 0,
+        colors: 1,
+    };
+    let drawn = metal::draw_samples(&Source::Msl(vertex), pixel, &targets, count, &call)?;
+    drawn.into_iter().next()
+}
+
+/// The samples a shader and a twin of it draw, with the varyings in `covered` at the centroid.
+///
+/// The twin has Metal find that place, with `[[centroid_perspective]]`. The
+/// triangles are large, about a pixel wide and smaller, and seen in
+/// perspective. `count` is the number of samples per pixel.
+pub fn draw_centroids(
+    emitter: &mut Emitter,
+    [program, twin]: [&DxsoProgram; 2],
+    covered: &[&str],
+    (variant, count): (VariantKey, usize),
+) -> Result<Option<[Vec<[f32; 4]>; 2]>, AirError> {
+    let inputs = Inputs::new(1);
+    let mut random = Random::new(9);
+    let mut corners = Vec::new();
+    for (triangles, size) in [(3, 1.5), (60, 0.2), (400, 0.04)] {
+        for _ in 0..triangles {
+            let [x, y] = [0; 2].map(|_| random.between(-1.0, 1.0));
+            corners.extend([0; 3].map(|_| {
+                let w = random.between(0.5, 4.0);
+                let [x, y] = [x, y].map(|at| (at + random.between(-size, size)) * w);
+                [x, y, 0.5 * w, w]
+            }));
+        }
+    }
+    let air = PixelShader::Program(program).air(emitter, variant)?;
+    let mut twin = PixelShader::Program(twin).msl(variant);
+    let vertex = primary_vertex_stage(&twin);
+    for name in covered {
+        let member = format!("float4 {name};");
+        assert!(twin.contains(&member), "{name} is no varying of the twin");
+        twin = twin.replace(&member, &format!("float4 {name} [[centroid_perspective]];"));
+    }
+    let [Some(air), Some(twin)] = [Source::Air(&air), Source::Msl(&twin)]
+        .map(|pixel| draw_corners(&vertex, &pixel, count, &corners, &inputs))
+    else {
+        return Ok(None);
+    };
+    Ok(Some([air, twin]))
 }
 
 fn compare_pixel_sources(

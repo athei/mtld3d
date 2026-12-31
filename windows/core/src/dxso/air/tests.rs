@@ -76,11 +76,14 @@ fn fixed_vertex_outputs(builder: &mut FunctionBuilder, position: Value) {
     builder.output(Output::PointSize, one);
 }
 
-/// A vertex stage that writes attribute 0 to every fixed output.
+/// A vertex stage that writes attribute 0 to every varying of these tests.
 fn vertex(emitter: &mut Emitter) -> Vec<u8> {
     let builder = emitter.begin(Stage::Vertex);
     let position = builder.argument(Argument::Attribute(0));
     fixed_vertex_outputs(builder, position);
+    for semantic in extra_varyings() {
+        builder.output(Output::Varying(semantic), position);
+    }
     builder.ret();
     emitter.finish().expect("vertex module").bytes().to_vec()
 }
@@ -103,6 +106,8 @@ struct Inputs {
     /// The 2D, cube, volume and depth textures.
     textures: [Value; 4],
     sampler: Value,
+    /// A varying the body interpolates.
+    pulled: Value,
 }
 
 impl Inputs {
@@ -125,6 +130,7 @@ impl Inputs {
             int: builder.load(bits),
             textures,
             sampler: builder.argument(Argument::Sampler(0)),
+            pulled: builder.argument(Argument::PulledVarying(extra_varyings()[0])),
         }
     }
 
@@ -173,6 +179,14 @@ impl Inputs {
             }
             Intrinsic::FloatFromUint | Intrinsic::FloatFromInt => {
                 return builder.call(intrinsic, &[self.int]);
+            }
+            Intrinsic::SampleCount => {
+                let zero = builder.i32(0);
+                let count = builder.call(intrinsic, &[zero]);
+                return int_as_float(builder, count);
+            }
+            Intrinsic::InterpolateCenter | Intrinsic::InterpolateCentroid => {
+                builder.call(intrinsic, &[self.pulled])
             }
             Intrinsic::IntFromFloat | Intrinsic::ClampInt => {
                 let int = if intrinsic == Intrinsic::ClampInt {
@@ -718,7 +732,7 @@ fn full_pixel(emitter: &mut Emitter) -> Vec<u8> {
     let builder = emitter.begin(Stage::Pixel);
     let color = fixed_pixel_arguments(builder);
     let [normal, weight] = extra_varyings();
-    let normal = builder.argument(Argument::CentroidVarying(normal));
+    let normal = builder.argument(Argument::PulledVarying(normal));
     let weight = builder.argument(Argument::FlatVarying(weight));
     builder.argument(Argument::PointCoord);
     for buffer in [
@@ -738,6 +752,8 @@ fn full_pixel(emitter: &mut Emitter) -> Vec<u8> {
     builder.argument(Argument::Texture(TextureKind::Color2d, 15));
     builder.argument(Argument::Sampler(15));
     builder.argument(Argument::FrontFacing);
+    builder.argument(Argument::CoveredSamples);
+    let normal = builder.call(Intrinsic::InterpolateCenter, &[normal]);
     let half = builder.f32(0.5);
     let blend = builder.vector(&[half, half, half, half]);
     for (slot, value) in (0..).zip([color, normal, weight, blend]) {
@@ -897,6 +913,7 @@ fn the_entry_function_has_the_attributes_of_what_it_does() {
         // Apple drops `convergent` for these, which a stage may keep.
         (Intrinsic::Gradient2d, true, apple::SAMPLING),
         (Intrinsic::Width2d, true, apple::SAMPLING),
+        (Intrinsic::InterpolateCenter, true, apple::SAMPLING),
         (Intrinsic::Discard, true, apple::CONVERGENT),
     ];
     for (intrinsic, is_finite, expected) in cases {

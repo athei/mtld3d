@@ -86,8 +86,8 @@ pub enum Argument {
     Position,
     /// A `float4` varying interpolated to the centre of the pixel.
     Varying(Semantic),
-    /// A `float4` varying interpolated to a place of the pixel the primitive covers.
-    CentroidVarying(Semantic),
+    /// A `float4` varying the body interpolates to the places it asks for, an address.
+    PulledVarying(Semantic),
     /// A `float4` varying taken from the provoking vertex.
     FlatVarying(Semantic),
     /// The depth fog reads, a `float` without perspective.
@@ -96,6 +96,8 @@ pub enum Argument {
     PointCoord,
     /// Whether the fragment is front facing, an `i1`.
     FrontFacing,
+    /// The samples of the pixel the primitive covers, one bit each, an `i32`.
+    CoveredSamples,
     /// The number of the vertex, an unsigned `i32`.
     VertexNumber,
     /// A constant buffer, a pointer.
@@ -377,9 +379,9 @@ static INTERPOLATED: Tags = Tags::new(&[
     Tag::Text(Text::ArgTypeName),
     Tag::Text(Text::Float4),
 ]);
-/// A varying interpolated to a covered place, past its name.
-static CENTROID: Tags = Tags::new(&[
-    Tag::Text(Text::Centroid),
+/// A varying the body interpolates, past its name.
+static PULLED: Tags = Tags::new(&[
+    Tag::Text(Text::InterpolationFunction),
     Tag::Text(Text::Perspective),
     Tag::Text(Text::ArgTypeName),
     Tag::Text(Text::Float4),
@@ -410,6 +412,12 @@ static FRONT_FACING: Tags = Tags::new(&[
     Tag::Text(Text::FrontFacing),
     Tag::Text(Text::ArgTypeName),
     Tag::Text(Text::Bool),
+]);
+/// The samples the primitive covers.
+static COVERED_SAMPLES: Tags = Tags::new(&[
+    Tag::Text(Text::SampleMaskIn),
+    Tag::Text(Text::ArgTypeName),
+    Tag::Text(Text::Uint),
 ]);
 /// The number of the vertex.
 static VERTEX_NUMBER: Tags = Tags::new(&[
@@ -489,15 +497,14 @@ impl Argument {
     #[must_use]
     pub fn ty(self) -> Ty {
         match self {
-            Self::Attribute(_)
-            | Self::Position
-            | Self::Varying(_)
-            | Self::CentroidVarying(_)
-            | Self::FlatVarying(_) => Ty::V4F32,
+            Self::Attribute(_) | Self::Position | Self::Varying(_) | Self::FlatVarying(_) => {
+                Ty::V4F32
+            }
             Self::FogZ => Ty::F32,
             Self::PointCoord => Ty::V2F32,
             Self::FrontFacing => Ty::I1,
-            Self::VertexNumber => Ty::I32,
+            Self::PulledVarying(_) => Ty::Interpolant,
+            Self::VertexNumber | Self::CoveredSamples => Ty::I32,
             Self::Buffer(buffer) => BUFFERS[buffer as usize].ty,
             Self::Texture(kind, _) => match kind {
                 TextureKind::Color2d => Ty::Texture2d,
@@ -541,10 +548,10 @@ impl Argument {
                 middle: Middle::Name(semantic),
                 after: &INTERPOLATED,
             },
-            Self::CentroidVarying(semantic) => Node {
+            Self::PulledVarying(semantic) => Node {
                 before: &FRAGMENT_INPUT,
                 middle: Middle::Name(semantic),
-                after: &CENTROID,
+                after: &PULLED,
             },
             Self::FlatVarying(semantic) => Node {
                 before: &FRAGMENT_INPUT,
@@ -554,6 +561,7 @@ impl Argument {
             Self::FogZ => constant(&FOG_Z_INPUT),
             Self::PointCoord => constant(&POINT_COORD),
             Self::FrontFacing => constant(&FRONT_FACING),
+            Self::CoveredSamples => constant(&COVERED_SAMPLES),
             Self::VertexNumber => constant(&VERTEX_NUMBER),
             Self::Buffer(buffer) => constant(&BUFFERS[buffer as usize].node),
             Self::Texture(kind, slot) => Node {
