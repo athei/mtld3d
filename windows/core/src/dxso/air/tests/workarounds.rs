@@ -663,6 +663,19 @@ fn constant_slope(
     }
 }
 
+/// The rows D3D9 has no such shader for.
+///
+/// In code only some pixels run it takes the slope of an input or a constant,
+/// but not of a temporary register.
+const SLOPES_OF_TEMPORARIES: [&str; 6] = [
+    "slope-copied",
+    "slope-computed",
+    "sample-copied",
+    "sample-copied-bias",
+    "sample-computed",
+    "sample-other-lanes",
+];
+
 /// Writes what is the same in every pixel and names the register that has it.
 type Constant = fn(Program) -> (Program, Reg);
 
@@ -744,9 +757,15 @@ fn check(shader: &Shader, case: &Case) -> Result<(), String> {
 fn the_lowering_avoids_every_fault() {
     let mut wrong = Vec::new();
     for row in rows() {
+        let is_refused = SLOPES_OF_TEMPORARIES.contains(&row.name);
+        let refusal = is_refused.then_some("instructions with r# as source cannot be used inside");
         for (number, case) in row.cases.iter().enumerate() {
             let result = (0..DRAWS).try_for_each(|_| {
-                let check = || check(&row.shader, case);
+                let check = || {
+                    let mut result = Ok(());
+                    scene::refused(refusal, || result = check(&row.shader, case));
+                    result
+                };
                 catch_unwind(AssertUnwindSafe(check))
                     .unwrap_or_else(|_| Err("no pipeline or no draw".to_owned()))
             });

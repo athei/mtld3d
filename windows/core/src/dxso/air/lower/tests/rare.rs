@@ -31,11 +31,13 @@ fn an_extra_semantic_of_two_registers_is_one_input() {
         ..VariantKey::DEFAULT
     };
     let inputs = Inputs::new(3);
-    let pixels = agree("one semantic", &program, variant, &inputs);
-    let [normal, reversed, tangent] = [0, 1, 2].map(|target| pixels[target][0]);
-    let [x, y, z, w] = reversed;
-    assert_close("the second register", [w, z, y, x], normal);
-    assert!(!is_close(normal[0], tangent[0]), "{normal:?}, {tangent:?}");
+    scene::refused("has already been specified for an input register", || {
+        let pixels = agree("one semantic", &program, variant, &inputs);
+        let [normal, reversed, tangent] = [0, 1, 2].map(|target| pixels[target][0]);
+        let [x, y, z, w] = reversed;
+        assert_close("the second register", [w, z, y, x], normal);
+        assert!(!is_close(normal[0], tangent[0]), "{normal:?}, {tangent:?}");
+    });
 }
 
 /// A factor behind many choices and signs can still be infinite, and its product with zero is zero.
@@ -82,16 +84,19 @@ fn the_last_definition_past_the_hardware_file_counts() {
             .parse()
     };
     let inputs = Inputs::new(2);
-    let once = agree_vertex("defined once", &shader(start.clone()), PLAIN, &inputs);
-    let twice = shader(start.define(300, [1.0; 4]));
-    let pixels = scene::draw_vertex(
-        &mut Emitter::new(),
-        &VertexShader::Program(&twice, PLAIN),
-        &inputs,
-    );
-    let pixels = pixels.expect("AIR");
-    reference::assert_vertices("defined twice", &twice, PLAIN, &inputs, &pixels);
-    assert!(pixels == once, "the first definition shows");
+    // A device for hardware shaders has 256 constants and gives no reason for the refusal.
+    scene::refused("Create*Shader", || {
+        let once = agree_vertex("defined once", &shader(start.clone()), PLAIN, &inputs);
+        let twice = shader(start.define(300, [1.0; 4]));
+        let pixels = scene::draw_vertex(
+            &mut Emitter::new(),
+            &VertexShader::Program(&twice, PLAIN),
+            &inputs,
+        );
+        let pixels = pixels.expect("AIR");
+        reference::assert_vertices("defined twice", &twice, PLAIN, &inputs, &pixels);
+        assert!(pixels == once, "the first definition shows");
+    });
 }
 
 /// `texldd` hands Metal the slope along x before the one along y.
@@ -149,9 +154,11 @@ fn a_defined_boolean_reads_as_a_number() {
         .op(MOV, oc(0).write(0b1100), &[boolean(1).read()])
         .parse();
     let variant = VariantKey::default();
-    let pixels = scene::draw_pixel(&mut Emitter::new(), &program, variant, &inputs);
-    let pixels = pixels.expect("AIR");
-    assert_close("defb", pixels[0][0], [0.0, 0.0, 1.0, 1.0]);
+    scene::refused("Invalid reg type", || {
+        let pixels = scene::draw_pixel(&mut Emitter::new(), &program, variant, &inputs);
+        let pixels = pixels.expect("AIR");
+        assert_close("defb", pixels[0][0], [0.0, 0.0, 1.0, 1.0]);
+    });
 }
 
 /// `texkill` tests the lanes of its mask, so one without a lane ends no pixel.
@@ -166,10 +173,12 @@ fn texkill_without_a_lane_ends_no_pixel() {
         .op(MOV, oc(0).all(), &[c(1).read()])
         .parse();
     let variant = VariantKey::default();
-    let pixels = scene::draw_pixel(&mut Emitter::new(), &program, variant, &inputs);
-    for pixel in &pixels.expect("AIR")[0] {
-        assert_close("texkill", *pixel, [0.25, 0.5, 0.75, 1.0]);
-    }
+    scene::refused("Writemask cannot be empty", || {
+        let pixels = scene::draw_pixel(&mut Emitter::new(), &program, variant, &inputs);
+        for pixel in &pixels.expect("AIR")[0] {
+            assert_close("texkill", *pixel, [0.25, 0.5, 0.75, 1.0]);
+        }
+    });
 }
 
 /// An operand that is missing or out of range is refused wherever it is read.

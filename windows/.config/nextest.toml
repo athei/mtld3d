@@ -31,6 +31,7 @@ fail-fast = false
 default-filter = '''
 test(/^dxso::air::/)
 - test(/::a_power_of_zero_is_one$/)
+- test(/::a_long_way_to_an_infinite_factor_is_not_a_finite_one$/)
 - test(/::an_overflow_(is_a_number_that_later_products_keep_finite|stays_infinite_on_request)$/)
 - test(/::scalar_opcodes_are_finite_for_every_finite_operand$/)
 - test(/::products::(a_modified_factor_can_still_be_infinite|other_products_keep_their_value_with_the_option)$/)

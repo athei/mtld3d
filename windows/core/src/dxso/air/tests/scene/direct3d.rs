@@ -226,7 +226,7 @@ pub fn draw_vertex(
     inputs: &Inputs,
 ) -> Result<Pixels, AirError> {
     let &VertexShader::Program(program, key) = shader else {
-        panic!("the fixed-function pipeline is not drawn here");
+        panic!("fixed::draw_vertex draws the fixed-function pipeline");
     };
     let devices = Devices::of(program, false);
     draw_vertex_on(&devices, emitter, (program, key), inputs)

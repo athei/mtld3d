@@ -132,7 +132,14 @@ pub fn feeding(
     };
     if major == 3 {
         shader = shader.declare(DeclUsage::Position, 0, o(0).all());
-        let outputs: Vec<_> = semantics(program, RegKind::Input).collect();
+        // Several inputs can have one semantic, which one output has to feed.
+        let mut outputs: Vec<(Semantic, u16, u8)> = Vec::new();
+        for (semantic, register, lanes) in semantics(program, RegKind::Input) {
+            match outputs.iter_mut().find(|output| output.0 == semantic) {
+                Some((.., all)) => *all |= lanes,
+                None => outputs.push((semantic, register, lanes)),
+            }
+        }
         for &(semantic, register, lanes) in &outputs {
             let to = o(u32::from(register) + 1).write(lanes.into());
             shader = shader.declare(semantic.usage(), semantic.index().into(), to);
