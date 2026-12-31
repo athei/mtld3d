@@ -309,7 +309,8 @@ pub const TABLE: [Exception; 55] = [
         "bump-without-a-texture",
         Reach::Nothing,
         "The reference rasterizer ends the stages at a bump stage without a texture. On \
-         WARP the stage moves the next coordinate.",
+         WARP the stage moves the next coordinate. The project has it move nothing, and the \
+         bump stage behind it is the first of its row.",
     ),
     Exception::new(
         "alpha-of-a-missing-texture",

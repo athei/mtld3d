@@ -490,6 +490,43 @@ fn random_fixed_pixel_states() {
     check(&Half::Pixel, QUICK);
 }
 
+/// The second of two bump stages moves nothing, unless the first has no texture.
+///
+/// Random states rarely have two in a row of which the first has none.
+#[test]
+fn a_row_of_bump_stages_starts_at_one_with_a_texture() {
+    let bumps = [D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE];
+    let textures = [None, Some(Texture::Signed)];
+    for (index, first) in bumps.into_iter().enumerate() {
+        for texture in textures {
+            let random = &mut Random::new(u64::from(first) + 1);
+            let mut state = pixel_state(random, false);
+            state.alpha_test = None;
+            state.fog = None;
+            for (own, (op, texture)) in state.stages.iter_mut().zip([
+                (first, texture),
+                (bumps[1 - index], Some(Texture::Signed)),
+                (D3DTOP_SELECTARG1, Some(Texture::Flat)),
+                (D3DTOP_DISABLE, None),
+            ]) {
+                own.color = Operation {
+                    op,
+                    arguments: [D3DTA_CURRENT, D3DTA_TEXTURE, D3DTA_CURRENT],
+                };
+                if own.color.op != D3DTOP_SELECTARG1 {
+                    own.color.arguments[1] = D3DTA_CURRENT;
+                }
+                own.texture = texture;
+                own.flags = StageFlags::empty();
+            }
+            let state = drawable_pixel(state);
+            let pixels: Vec<_> = (0..VERTICES).map(|_| given(random)).collect();
+            let judgement = judge_pixels(&mut Emitter::new(), &state, false, &pixels);
+            judgement.assert(&format!("{first} with {texture:?}"));
+        }
+    }
+}
+
 /// The larger of two highlights of opposite signs decides the colour, however large both are.
 ///
 /// A normal of length four gives cosines of 4 and 8 / sqrt(5), whose 40th

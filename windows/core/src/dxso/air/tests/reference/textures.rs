@@ -26,6 +26,8 @@ const DERIVED_MIDDLE: f64 = 1.0 / 16.0;
 const CUBE_SPREAD: f64 = 0.25;
 /// The largest coordinate whose texel is safe from the precision of the sampler.
 const FAR: f64 = 512.0;
+/// A level only a coordinate that is the same in every pixel is below.
+const UNCHANGED: f64 = -100.0;
 /// Levels of every test texture.
 const LEVELS: usize = 3;
 
@@ -245,7 +247,14 @@ impl Slot {
             Level::Implicit(quad, bias) => {
                 let bias = *bias + self.bias.into();
                 let level = derived(&quad.gradient(), 1.0);
-                nearest_level(level + bias, DERIVED_MIDDLE)
+                let found = nearest_level(level + bias, DERIVED_MIDDLE);
+                if level.low() > UNCHANGED {
+                    return found;
+                }
+                // The finest level the sampler allows. The samplers of these draws
+                // allow every one, so a shader that names it can read another.
+                let finest = nearest_level(Number::from(self.finest.max(0.0)), NAMED_MIDDLE);
+                found.filter(|_| found == finest)
             }
             Level::Explicit(level) => {
                 // The lowest bias stands for the finest level alone.

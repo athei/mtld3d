@@ -26,6 +26,33 @@ fn cube_by(directions: [[f32; 4]; 4]) -> Row {
     slot.sample(quad.rows[quad.own], &Level::Implicit(quad, Number::ZERO))
 }
 
+/// A sampler reads its finest level at a coordinate without a change.
+///
+/// The samplers of the draws have no limit, so another limit in the table of
+/// levels leaves the result open.
+#[test]
+fn an_unchanged_coordinate_has_the_finest_level() {
+    for (finest, is_known) in [(0.0, true), (-1.0, true), (1.0, false)] {
+        let slot = Slot {
+            image: Image::Flat,
+            reading: Reading::Color,
+            offset: [0.0; 2],
+            bias: 0.0,
+            gradient_scale: 1.0,
+            level_bias: 0.0,
+            finest,
+            is_projected: false,
+            has_bias_table: true,
+        };
+        let quad = Quad {
+            rows: [row([0.3, 0.3, 0.0, 0.0]); 4],
+            own: 0,
+        };
+        let texel = slot.sample(quad.rows[0], &Level::Implicit(quad, Number::ZERO));
+        assert_eq!(texel[0].is_known(), is_known, "finest {finest}");
+    }
+}
+
 /// The gradient of the other column is the step between the places there.
 ///
 /// From the first pixel to the third the place moves by 1.8 texels, which is

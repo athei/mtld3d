@@ -217,8 +217,10 @@ pub fn run(state: &State, pixel: &Pixel) -> (Truth, Row) {
             break;
         }
         if stage.is_bump() {
-            // Of two in a row both devices let only the first displace.
-            displacing = displacing.is_none().then_some(stage);
+            // Of two in a row both devices let only the first displace. One
+            // without a texture has nothing to displace with and does not count.
+            let is_second = displacing.is_some_and(|before| before.texture.is_some());
+            displacing = (!is_second).then_some(stage);
             continue;
         }
         displacing = None;
