@@ -3325,10 +3325,12 @@ fn an_argument_the_operation_does_not_read_keys_nothing() {
 }
 
 #[test]
-fn a_stage_reading_a_missing_texture_keys_as_a_select_of_current() {
+fn a_color_operation_that_names_a_missing_texture_ends_the_cascade() {
     use mtld3d_types::{
-        D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTOP_ADD, D3DTOP_LERP, D3DTOP_SELECTARG1,
-        D3DTSS_ALPHAARG1, D3DTSS_COLORARG1, D3DTSS_COLORARG2,
+        D3DTA_ALPHAREPLICATE, D3DTA_COMPLEMENT, D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_SPECULAR,
+        D3DTA_TEXTURE, D3DTA_TFACTOR, D3DTOP_ADD, D3DTOP_BLENDTEXTUREALPHA, D3DTOP_DISABLE,
+        D3DTOP_LERP, D3DTOP_SELECTARG1, D3DTOP_SELECTARG2, D3DTSS_ALPHAARG1, D3DTSS_COLORARG1,
+        D3DTSS_COLORARG2,
     };
     let modulate = [(0, D3DTSS_COLORARG2, D3DTA_DIFFUSE)];
     let add = [
@@ -3339,15 +3341,45 @@ fn a_stage_reading_a_missing_texture_keys_as_a_select_of_current() {
         (0, D3DTSS_COLOROP, D3DTOP_LERP),
         (0, D3DTSS_COLORARG0, D3DTA_SPECULAR),
     ];
-    let select_current = [
-        (0, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
-        (0, D3DTSS_COLORARG1, D3DTA_CURRENT),
-        (0, D3DTSS_ALPHAARG1, D3DTA_CURRENT),
-    ];
-    assert_one_ps_key((&modulate, 0), (&add, 0));
-    assert_one_ps_key((&modulate, 0), (&lerp, 0));
-    assert_one_ps_key((&modulate, 0), (&select_current, 0));
+    let disabled = [(0, D3DTSS_COLOROP, D3DTOP_DISABLE)];
+    assert_one_ps_key((&modulate, 0), (&disabled, 0));
+    assert_one_ps_key((&add, 0), (&disabled, 0));
+    assert_one_ps_key((&lerp, 0), (&disabled, 0));
     assert_ps_keys_apart((&modulate, 1), (&add, 1));
+
+    // Neither the alpha operation of the stage nor the stage behind it runs.
+    let behind = |color_op: u32, arguments: [u32; 2], alpha: u32| {
+        [
+            (0, D3DTSS_COLOROP, color_op),
+            (0, D3DTSS_COLORARG1, arguments[0]),
+            (0, D3DTSS_COLORARG2, arguments[1]),
+            (0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1),
+            (0, D3DTSS_ALPHAARG1, alpha),
+            (1, D3DTSS_COLOROP, D3DTOP_SELECTARG1),
+            (1, D3DTSS_COLORARG1, D3DTA_TFACTOR),
+        ]
+    };
+    for modifiers in [0, D3DTA_COMPLEMENT, D3DTA_ALPHAREPLICATE] {
+        let texture = D3DTA_TEXTURE | modifiers;
+        let first = behind(D3DTOP_SELECTARG1, [texture, D3DTA_DIFFUSE], D3DTA_TFACTOR);
+        assert_one_ps_key((&first, 0b10), (&disabled, 0));
+        let second = behind(D3DTOP_ADD, [D3DTA_DIFFUSE, texture], D3DTA_TFACTOR);
+        assert_one_ps_key((&second, 0b10), (&disabled, 0));
+    }
+
+    // An argument the operation leaves out, the alpha operation and a blend by
+    // the alpha of the texture leave the cascade as it is.
+    let [diffuse, texture] = [D3DTA_DIFFUSE, D3DTA_TEXTURE];
+    for goes_on in [
+        behind(D3DTOP_SELECTARG1, [diffuse, texture], D3DTA_CURRENT),
+        behind(D3DTOP_SELECTARG2, [texture, diffuse], D3DTA_CURRENT),
+        behind(D3DTOP_SELECTARG1, [diffuse, diffuse], texture),
+        behind(D3DTOP_BLENDTEXTUREALPHA, [diffuse, diffuse], D3DTA_CURRENT),
+    ] {
+        assert_ps_keys_apart((&goes_on, 0), (&disabled, 0));
+        let factor = ps_keys(&goes_on, 0).1.constant_rows();
+        assert_eq!(factor, 1, "the stage behind it runs");
+    }
 }
 
 #[test]
@@ -3509,6 +3541,7 @@ fn a_stage_writing_a_temporary_nothing_reads_keys_as_a_silent_stage() {
     let temp = |op: u32, arg2: u32| {
         [
             (0, D3DTSS_COLOROP, op),
+            (0, D3DTSS_COLORARG1, D3DTA_DIFFUSE),
             (0, D3DTSS_COLORARG2, arg2),
             (0, D3DTSS_RESULTARG, D3DTA_TEMP),
             (1, D3DTSS_COLOROP, D3DTOP_SELECTARG1),

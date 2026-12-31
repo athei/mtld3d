@@ -971,16 +971,11 @@ fn dotproduct3_overrides_alpha_and_chains_current() {
 }
 
 #[test]
-fn dotproduct3_unbound_color_texture_preserves_independent_alpha() {
+fn dotproduct3_of_a_missing_texture_ends_the_cascade() {
     let h = Harness::new();
     let px = dotproduct3_alpha_cascade(&h, D3DTA_TEXTURE, D3DTA_TFACTOR, 0x4080_80C0, 0xC0FF_FFFF);
-    // An unbound color texture selects CURRENT instead of executing DOTPRODUCT3.
-    for channel in [px.r, px.g, px.b] {
-        assert_eq!(
-            channel, 192,
-            "independent factor alpha after unbound color fallback: {px:?}"
-        );
-    }
+    // Neither its alpha operation nor the stage behind it runs.
+    assert_eq!([px.r, px.g, px.b], [0x80, 0x80, 0xC0], "{px:?}");
 }
 
 #[test]
@@ -1348,7 +1343,7 @@ fn texture_stage_temp_dotproduct3_writes_alpha_and_preserves_current() {
 }
 
 #[test]
-fn texture_stage_temp_unbound_dotproduct3_color_keeps_temp_alpha_read() {
+fn dotproduct3_of_a_missing_texture_ends_the_cascade_ahead_of_its_temp_alpha() {
     use mtld3d_types::{
         D3DTA_ALPHAREPLICATE, D3DTA_COMPLEMENT, D3DTA_CURRENT, D3DTA_TEMP, D3DTOP_DOTPRODUCT3,
     };
@@ -1373,14 +1368,9 @@ fn texture_stage_temp_unbound_dotproduct3_color_keeps_temp_alpha_read() {
     );
     assert_eq!(
         temp_probe_pixel(&h, 0x2040_6080),
-        0x00ff_ffff,
-        "unbound color fallback leaves the valid zero-TEMP alpha operation active"
+        0x0040_6080,
+        "the diffuse colour, without the alpha of the complemented TEMP"
     );
-    assert_eq!(
-        h.set_texture_stage_state(1, D3DTSS_COLORARG1, D3DTA_CURRENT),
-        0
-    );
-    assert_eq!(temp_probe_pixel(&h, 0x2040_6080), 0x0040_6080);
 }
 
 #[test]
@@ -1744,7 +1734,7 @@ fn modulate_alpha_add_color_nontexture_alpha_and_independent_alpha() {
 }
 
 #[test]
-fn modulate_alpha_add_color_unbound_operands_keep_current_and_alpha() {
+fn modulate_alpha_add_color_of_a_missing_texture_ends_the_cascade() {
     use mtld3d_types::{D3DTA_ALPHAREPLICATE, D3DTA_CURRENT, D3DTOP_DISABLE};
     let h = Harness::new();
     assert_eq!(h.set_render_state(D3DRS_TEXTUREFACTOR, 0x7010_2030), 0);
@@ -1765,7 +1755,7 @@ fn modulate_alpha_add_color_unbound_operands_keep_current_and_alpha() {
             D3DTA_CURRENT,
             D3DTA_CURRENT,
         );
-        assert_eq!(temp_probe_pixel(&h, 0x8040_6080), 0x0070_7070);
+        assert_eq!(temp_probe_pixel(&h, 0x8040_6080), 0x0040_6080);
     }
 }
 
@@ -1993,7 +1983,7 @@ fn modulate_color_add_alpha_nontexture_and_independent_alpha() {
 }
 
 #[test]
-fn modulate_color_add_alpha_unbound_operands_keep_current_and_alpha() {
+fn modulate_color_add_alpha_of_a_missing_texture_ends_the_cascade() {
     use mtld3d_types::{D3DTA_ALPHAREPLICATE, D3DTA_COMPLEMENT, D3DTA_CURRENT, D3DTOP_DISABLE};
     let h = Harness::new();
     assert_eq!(h.set_render_state(D3DRS_TEXTUREFACTOR, 0x3310_2030), 0);
@@ -2020,7 +2010,7 @@ fn modulate_color_add_alpha_unbound_operands_keep_current_and_alpha() {
                 D3DTA_CURRENT,
                 D3DTA_CURRENT,
             );
-            assert_eq!(temp_probe_pixel(&h, 0x8040_6080), 0x0033_3333);
+            assert_eq!(temp_probe_pixel(&h, 0x8040_6080), 0x0040_6080);
         }
     }
 }
@@ -2260,7 +2250,7 @@ fn modulate_inverse_alpha_add_color_clamps_before_later_reduction() {
 }
 
 #[test]
-fn modulate_inverse_alpha_add_color_unbound_inputs_preserve_current_and_alpha() {
+fn modulate_inverse_alpha_add_color_of_a_missing_texture_ends_the_cascade() {
     use mtld3d_types::{D3DTA_ALPHAREPLICATE, D3DTA_COMPLEMENT, D3DTA_CURRENT, D3DTOP_DISABLE};
     let h = Harness::new();
     assert_eq!(h.set_render_state(D3DRS_TEXTUREFACTOR, 0x3310_2030), 0);
@@ -2281,7 +2271,7 @@ fn modulate_inverse_alpha_add_color_unbound_inputs_preserve_current_and_alpha() 
             D3DTA_CURRENT,
             D3DTA_CURRENT,
         );
-        assert_eq!(temp_probe_pixel(&h, 0x8040_6080), 0x0033_3333);
+        assert_eq!(temp_probe_pixel(&h, 0x8040_6080), 0x0040_6080);
     }
 }
 
@@ -2524,7 +2514,7 @@ fn modulate_inv_color_add_alpha_nontexture_inputs_keep_independent_alpha() {
 }
 
 #[test]
-fn modulate_inv_color_add_alpha_unbound_operands_keep_current_and_alpha() {
+fn modulate_inv_color_add_alpha_of_a_missing_texture_ends_the_cascade() {
     use mtld3d_types::{D3DTA_ALPHAREPLICATE, D3DTA_COMPLEMENT, D3DTA_CURRENT, D3DTOP_DISABLE};
     let h = Harness::new();
     assert_eq!(h.set_render_state(D3DRS_TEXTUREFACTOR, 0x33b3_4d1a), 0);
@@ -2551,7 +2541,7 @@ fn modulate_inv_color_add_alpha_unbound_operands_keep_current_and_alpha() {
                 D3DTA_CURRENT,
                 D3DTA_CURRENT,
             );
-            assert_eq!(temp_probe_pixel(&h, 0x4033_99cc), 0x0033_3333);
+            assert_eq!(temp_probe_pixel(&h, 0x4033_99cc), 0x0033_99cc);
         }
     }
 }
@@ -2804,7 +2794,11 @@ fn disabled_alpha_cascade(h: &Harness, tex: Option<&Texture<'_>>, alpha_arg1: u3
         (0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1),
         (0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE),
         (1, D3DTSS_COLOROP, D3DTOP_MODULATE),
-        (1, D3DTSS_COLORARG1, D3DTA_TEXTURE),
+        (
+            1,
+            D3DTSS_COLORARG1,
+            tex.map_or(D3DTA_CURRENT, |_| D3DTA_TEXTURE),
+        ),
         (1, D3DTSS_COLORARG2, D3DTA_CURRENT),
         (1, D3DTSS_ALPHAARG1, alpha_arg1),
     ] {
@@ -2834,7 +2828,7 @@ fn disabled_alpha_under_an_enabled_color_stage_keeps_the_incoming_alpha() {
         red.abs_diff(64) <= 2,
         "textured stage kept alpha, red {red}"
     );
-    // Without a texture the colour falls back to CURRENT and the alpha argument
+    // Without a texture the colour reads CURRENT alone and the alpha argument
     // names the opaque factor, which a disabled alpha operation never reads.
     let h = Harness::new();
     let red = disabled_alpha_cascade(&h, None, D3DTA_TFACTOR);
@@ -3162,13 +3156,12 @@ fn bump_env_moves_only_the_first_two_coordinates_of_a_cube_destination() {
 ///
 /// Stage 1 modulates its white texel's alpha by CURRENT's and stage 2
 /// replicates the result into the colour. With its default `D3DTA_TEXTURE`
-/// argument the bump stage selects CURRENT and runs its own alpha
-/// operation, the texture factor's 0x40 alpha. With arguments that name no
-/// texture it stays a bump stage, writes no alpha and leaves the diffuse
-/// 0xff. The luminance variant then scales stage 1 by `saturate(loffset)`
+/// argument the bump stage ends the cascade ahead of its own alpha operation,
+/// which leaves the diffuse red. With arguments that name no texture it stays
+/// a bump stage, writes no alpha and leaves the diffuse 0xff. The luminance variant then scales stage 1 by `saturate(loffset)`
 /// alone, since the missing texel's luminance is zero.
 #[test]
-fn an_unbound_bump_stage_selects_current_or_reads_a_zero_texel() {
+fn an_unbound_bump_stage_ends_the_cascade_or_reads_a_zero_texel() {
     use mtld3d_types::{
         D3DTA_ALPHAREPLICATE, D3DTA_CURRENT, D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE,
     };
@@ -3178,9 +3171,9 @@ fn an_unbound_bump_stage_selects_current_or_reads_a_zero_texel() {
     assert_eq!(h.set_texture(1, &white), 0);
     assert_eq!(h.set_render_state(D3DRS_TEXTUREFACTOR, 0x40FF_FFFF), 0);
     for (op, arg1, expected) in [
-        (D3DTOP_BUMPENVMAP, D3DTA_TEXTURE, 0x40u8),
-        (D3DTOP_BUMPENVMAP, D3DTA_DIFFUSE, 0xFF),
-        (D3DTOP_BUMPENVMAPLUMINANCE, D3DTA_DIFFUSE, 0x80),
+        (D3DTOP_BUMPENVMAP, D3DTA_TEXTURE, [0xFF, 0, 0]),
+        (D3DTOP_BUMPENVMAP, D3DTA_DIFFUSE, [0xFFu8; 3]),
+        (D3DTOP_BUMPENVMAPLUMINANCE, D3DTA_DIFFUSE, [0x80; 3]),
     ] {
         bump_cascade(&h, op);
         set_bump_matrix(&h, 0, [1.0; 4]);
@@ -3195,8 +3188,8 @@ fn an_unbound_bump_stage_selects_current_or_reads_a_zero_texel() {
         ] {
             assert_eq!(h.set_texture_stage_state(stage, state, value), 0);
         }
-        let px = draw_bump_quad(&h, 0xFFFF_FFFF, [0.5, 0.5]);
-        for channel in [px.r, px.g, px.b] {
+        let px = draw_bump_quad(&h, 0xFFFF_0000, [0.5, 0.5]);
+        for (channel, expected) in [px.r, px.g, px.b].into_iter().zip(expected) {
             assert!(
                 channel.abs_diff(expected) <= 2,
                 "op {op} arg1 {arg1}: {px:?}, expected {expected:#x}"
