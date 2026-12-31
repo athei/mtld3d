@@ -1119,9 +1119,14 @@ scales all four channels of stage N+1's sample by
 `saturate(l * lscale + loffset)`, `l` being the bump texel's third channel.
 The matrix and the luminance terms are stage N's own (`bump_env[2N]` and
 `bump_env[2N + 1]` of the slot-12 uniform the SM1 bump instructions also
-read), where `texbem` reads its destination stage's. Consecutive bump stages
-chain, and a bump stage that is the last active stage, or whose next stage
-samples nothing, samples nothing either. The shader key gains no field:
+read), where `texbem` reads its destination stage's. A bump stage that is
+itself displaced changes nothing, so the stage behind it samples at its own
+coordinate and unscaled, and of a row the first, the third and so on displace,
+as WARP and the reference rasterizer do. A bump stage without a texture does
+not count as one that displaces. WARP counts it; the reference rasterizer has
+no answer, since it ends the cascade there. A bump stage
+that is the last active stage, or whose next stage samples nothing, samples
+nothing either. The shader key gains no field:
 `FfStage::color_op` already carries both values, so `build_ps_key`,
 `sampled_stage_mask` and `constant_rows` are unchanged, and a key whose
 active stages name no bump operation in either the colour or the alpha role

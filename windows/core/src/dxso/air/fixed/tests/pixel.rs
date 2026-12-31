@@ -203,6 +203,39 @@ fn a_bump_stage_moves_the_next_sample() {
     }
 }
 
+/// The stage behind two bump stages samples at its own coordinate, unscaled.
+///
+/// The third of a row displaces again, and so does one behind a bump stage
+/// without a texture.
+#[test]
+fn a_displaced_bump_stage_changes_nothing() {
+    let mut inputs = inputs();
+    inputs.bump = [[0.5; 4]; 16];
+    let own = Image::varied_texel([6, 0], 0);
+    let arguments = [D3DTA_TEXTURE, D3DTA_CURRENT, D3DTA_CURRENT];
+    let last = textured(select(D3DTA_TEXTURE));
+    for op in [D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE] {
+        let bump = textured(stage(op, arguments, D3DTOP_SELECTARG1, arguments));
+        let current = [D3DTA_CURRENT; 3];
+        let empty = stage(D3DTOP_BUMPENVMAP, current, D3DTOP_SELECTARG1, current);
+        for (name, key, is_own) in [
+            ("two", cascade([bump, bump, last]), true),
+            ("three", cascade([bump, bump, bump, last]), false),
+            ("four", cascade([bump, bump, bump, bump, last]), true),
+            ("no texture", cascade([empty, bump, last]), false),
+        ] {
+            for set in 2..5 {
+                inputs.set_coordinate(set, [6.5 / 8.0, 0.5 / 4.0, 0.0, 1.0]);
+            }
+            let Some(behind) = color(name, &key, PLAIN, &inputs) else {
+                return;
+            };
+            let differs = behind.iter().zip(own).any(|(a, b)| (a - b).abs() > 0.01);
+            assert_eq!(differs, !is_own, "{name}: {behind:?} against {own:?}");
+        }
+    }
+}
+
 /// The luminance of a bump stage, limited to 0 to 1, scales the colours of the next sample.
 ///
 /// Its alpha stays.

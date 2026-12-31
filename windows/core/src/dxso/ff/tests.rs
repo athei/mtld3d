@@ -1127,8 +1127,8 @@ fn names_local(expr: &str, name: &str) -> bool {
 ///
 /// A stage with expressions samples when one of them names its texture local,
 /// unless it writes a temporary nothing reads. A bump-environment stage, which
-/// has no expressions, samples when it has a texture and the next stage
-/// samples. The temporary is read when any expression names it.
+/// has no expressions, samples when it has a texture, is not itself displaced
+/// and the next stage samples. The temporary is read when any expression names it.
 fn text_sampled_stages_and_temp(ps: &FfPsKey) -> (u16, bool) {
     use super::{FfStageResult, StageAlpha, stage_expressions};
     let active = ps.active_stages();
@@ -1146,7 +1146,7 @@ fn text_sampled_stages_and_temp(ps: &FfPsKey) -> (u16, bool) {
     let mut mask = 0u16;
     for (i, (stage, expressions)) in active.iter().zip(&exprs).enumerate().rev() {
         let samples = match expressions {
-            None => stage.has_texture() && mask & (1u16 << (i + 1)) != 0,
+            None => stage.has_texture() && ps.bump_env_acts(i) && mask & (1u16 << (i + 1)) != 0,
             Some(_) if stage.result() == FfStageResult::Temp && !reads_temp => false,
             Some((color, alpha)) => {
                 let texture = format!("t{i}");
@@ -4560,30 +4560,51 @@ fn a_bump_stage_without_a_sampled_next_stage_samples_nothing() {
     }
 }
 
+/// The stage behind two or four bump stages samples at its own coordinate, unscaled.
 #[test]
-fn consecutive_bump_stages_chain() {
-    use mtld3d_types::D3DTOP_BUMPENVMAP;
+fn a_displaced_bump_stage_changes_nothing() {
+    use mtld3d_types::{D3DTOP_BUMPENVMAP, D3DTOP_BUMPENVMAPLUMINANCE};
 
-    let mut ps = default_ps_key();
-    ps.stages[0] = bump_stage(D3DTOP_BUMPENVMAP, true);
-    ps.stages[1] = bump_stage(D3DTOP_BUMPENVMAP, true);
-    ps.stages[2] = select_texture_stage();
-    let msl = emit_ps_ff(&ps, VariantKey::default());
-    let order = [
-        "float4 t0 = s0.sample(samp0, in.texcoord0.xy);".to_string(),
-        displaced(1, 0, "in.texcoord1"),
-        "float4 t1 = s1.sample(samp1, bc1.xy);".to_string(),
-        displaced(2, 1, "in.texcoord2"),
-        "float4 t2 = s2.sample(samp2, bc2.xy);".to_string(),
-        "current = float4((t2).rgb, (t2).a);".to_string(),
-    ];
-    let mut at = 0;
-    for line in &order {
-        let found = msl[at..].find(line.as_str());
-        assert!(found.is_some(), "`{line}` missing or out of order:\n{msl}");
-        at += found.unwrap_or(0) + line.len();
+    let select = [select_texture_stage()];
+    let alone = |stages: &[FfStage]| {
+        let mut ps = default_ps_key();
+        ps.stages[..stages.len()].copy_from_slice(stages);
+        (ps.canonical(), emit_ps_ff(&ps, VariantKey::default()))
+    };
+    let bump = bump_stage(D3DTOP_BUMPENVMAP, true);
+    let luminance = bump_stage(D3DTOP_BUMPENVMAPLUMINANCE, true);
+    for bumps in [vec![bump; 2], vec![bump, luminance], vec![luminance; 4]] {
+        let last = bumps.len();
+        let (key, msl) = alone(&[&bumps, &select[..]].concat());
+        assert_eq!(key.canonical(), key);
+        assert_eq!(key.sampled_stage_mask(), 1 << last);
+        assert_eq!(msl, emit_ps_ff(&key, VariantKey::default()));
+        assert!(!msl.contains("bump_env"), "{msl}");
+        let sample = format!("float4 t{last} = s{last}.sample(samp{last}, in.texcoord{last}.xy);");
+        assert!(msl.contains(&sample), "{msl}");
     }
-    assert_eq!(msl.matches("    current = ").count(), 1, "{msl}");
+    // The third of a row displaces, and the two ahead of it are gone.
+    let (key, msl) = alone(&[&[bump; 3], &select[..]].concat());
+    assert_eq!(key.canonical(), key);
+    assert_eq!(key.sampled_stage_mask(), 0b1100);
+    assert_eq!(msl, emit_ps_ff(&key, VariantKey::default()));
+    assert!(msl.contains(&displaced(3, 2, "in.texcoord3")), "{msl}");
+    // Neither a bump stage without a texture nor a stage that writes a
+    // temporary nothing reads takes the place of the first.
+    let empty = FfStage {
+        color_arg1: narrow(D3DTA_DIFFUSE),
+        ..bump_stage(D3DTOP_BUMPENVMAP, false)
+    };
+    let dead = FfStage {
+        flags: FfStageFlags::HAS_TEXTURE | FfStageFlags::RESULT_TEMP,
+        ..select_texture_stage()
+    };
+    for first in [empty, dead] {
+        let (key, msl) = alone(&[&[first, bump], &select[..]].concat());
+        assert_eq!(key.canonical(), key);
+        assert_eq!(msl, emit_ps_ff(&key, VariantKey::default()));
+        assert!(msl.contains(&displaced(2, 1, "in.texcoord2")), "{msl}");
+    }
 }
 
 #[test]

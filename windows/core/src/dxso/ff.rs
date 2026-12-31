@@ -947,22 +947,36 @@ impl FfPsKey {
         mask
     }
 
+    /// Whether bump-environment stage `stage` changes the next stage's sample.
+    ///
+    /// One that is itself displaced does not, neither by its matrix nor by its
+    /// luminance: the stage behind it samples at its own coordinate. In a row
+    /// the first, the third and so on act. A stage without a texture displaces
+    /// nothing.
+    fn bump_env_acts(&self, stage: usize) -> bool {
+        let row = self.stages[..stage]
+            .iter()
+            .rev()
+            .take_while(|before| before.is_bump_env() && before.has_texture());
+        self.stages[stage].is_bump_env() && row.count() % 2 == 0
+    }
+
     /// Stages whose texture the emitted fragment function samples, as a bit mask.
     ///
     /// Bit `i` is set for exactly the stages `emit_ps` declares
     /// `[[texture(i)]]` / `[[sampler(i)]]` arguments for and samples. A stage
     /// with expressions samples when one of them names its texture, unless it
     /// writes a temporary nothing reads, which is never emitted. A
-    /// bump-environment stage samples when it has a texture and the next stage
-    /// samples, since its texel feeds that stage's lookup and nothing else. The
-    /// walk runs from the last active stage back so the next stage's bit is
-    /// known first, which also covers consecutive bump stages.
+    /// bump-environment stage samples when it has a texture, the next stage
+    /// samples and [`Self::bump_env_acts`], since its texel feeds that stage's
+    /// lookup and nothing else. The walk runs from the last active stage back
+    /// so the next stage's bit is known first.
     fn emitted_stage_mask(&self) -> u16 {
         let reads_temp = self.reads_temp();
         let mut mask = 0u16;
         for (i, stage) in self.active_stages().iter().enumerate().rev() {
             let samples = if stage.is_bump_env() {
-                stage.has_texture() && mask & (1u16 << (i + 1)) != 0
+                stage.has_texture() && self.bump_env_acts(i) && mask & (1u16 << (i + 1)) != 0
             } else {
                 !stage.writes_dead_temp(reads_temp) && stage.expressions_read(&StageLocal::Texture)
             };
@@ -983,8 +997,8 @@ impl FfPsKey {
     ///   the first of them keeps reading it and the rest key as kept.
     /// - A stage the emitter writes nothing for keys as one silent stage: a
     ///   stage writing a temporary nothing reads, and a bump-environment stage
-    ///   whose next stage does not sample, or that has neither a texture to
-    ///   displace with nor a luminance scale. Silent stages that end the
+    ///   whose next stage does not sample, that is itself displaced, or that
+    ///   has neither a texture to displace with nor a luminance scale. Silent stages that end the
     ///   cascade end it at the first of them instead.
     /// - A stage keeps its texture only where the function samples it
     ///   (`emitted_stage_mask`): any other stage's texture is neither
@@ -1076,12 +1090,13 @@ impl FfPsKey {
     ///
     /// It displaces the next stage's coordinate with its own texel and scales
     /// the next stage's sample by its luminance terms, so it feeds that sample
-    /// when the next stage samples (`sampled`, [`Self::emitted_stage_mask`])
-    /// and it has a texture or a luminance scale. Otherwise the emitter writes
+    /// when the next stage samples (`sampled`, [`Self::emitted_stage_mask`]),
+    /// it is not itself displaced ([`Self::bump_env_acts`]) and it has a
+    /// texture or a luminance scale. Otherwise the emitter writes
     /// nothing for it and binds no bump-environment uniform for it.
     fn bump_env_feeds_next(&self, stage: usize, sampled: u16) -> bool {
         let bump = self.stages[stage];
-        bump.is_bump_env()
+        self.bump_env_acts(stage)
             && sampled & (1u16 << (stage + 1)) != 0
             && (bump.has_texture() || bump.is_bump_env_luminance())
     }
@@ -2743,8 +2758,8 @@ fn emit_stage_sample(out: &mut String, ps: &FfPsKey, variant: VariantKey, i: usi
     };
     let bump = i
         .checked_sub(1)
-        .map(|n| (n, ps.stages[n]))
-        .filter(|(_, stage)| stage.is_bump_env());
+        .filter(|n| ps.bump_env_acts(*n))
+        .map(|n| (n, ps.stages[n]));
     // A displaced coordinate is already divided, so the sample below takes it
     // as it is.
     let (tc, projected) = match bump {
