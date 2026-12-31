@@ -196,8 +196,9 @@ fn a_bump_stage_moves_the_next_sample() {
     }
 }
 
-/// The luminance of a bump stage scales the next sample, limited to one.
-/// The luminance is limited to 0 to 1 and scales the colours, not the alpha.
+/// The luminance of a bump stage, limited to 0 to 1, scales the colours of the next sample.
+///
+/// Its alpha stays.
 #[test]
 fn a_bump_stage_scales_the_next_sample() {
     let mut inputs = inputs();

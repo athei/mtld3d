@@ -728,11 +728,22 @@ fn logp_splits_every_number() {
         assert!((f64::from(result[2]) - size.log2()).abs() < 1e-4, "{name}");
         assert_eq!(result[3].to_bits(), 1.0_f32.to_bits(), "{name}");
     }
-    inputs.set(4, [0.0; 4]);
-    let Some(result) = returned("zero", &program, FIRST_COORDINATE, &inputs) else {
-        return;
-    };
-    assert_close("zero", result, [-1e19, 1.0, -1e19, 1.0]);
+    // The twin compares an infinite number as a finite one, so only AIR is looked at.
+    // Any infinite varying reaches the pixel as the largest finite number.
+    for (number, expected) in [
+        (0.0, [-1e19, 1.0, -1e19, 1.0]),
+        (f32::INFINITY, [128.0, 1.0, f32::MAX, 1.0]),
+        (f32::NEG_INFINITY, [128.0, 1.0, f32::MAX, 1.0]),
+    ] {
+        inputs.set(4, [number; 4]);
+        let mut emitter = Emitter::new();
+        let comparison = scene::compare_vertex(&mut emitter, &program.parse(), PLAIN, &inputs);
+        let Some(comparison) = comparison.expect("AIR") else {
+            return;
+        };
+        let result = varying(&comparison.air, FIRST_COORDINATE);
+        assert_close(&format!("{number}"), result, expected);
+    }
 }
 
 /// Later models have the logarithm in every lane.

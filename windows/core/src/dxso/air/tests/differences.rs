@@ -21,10 +21,10 @@ pub fn split_logarithms(source: &str, opcodes: impl Iterator<Item = impl Debug>)
     const HEAD: &str = "using namespace metal;\n";
     const FUNCTION: &str = "
 float4 split_logarithm(float size) {
-    int exponent;
-    float mantissa = frexp(size, exponent);
-    return size < FLT_MIN ? float4(-1e19, 1.0, -1e19, 1.0)
-        : float4(exponent - 1, mantissa * 2.0, log2(size), 1.0);
+    int bits = as_type<int>(size);
+    float mantissa = as_type<float>((bits & 0x7FFFFF) | 0x3F800000);
+    return (bits >> 23) == 0 ? float4(-1e19, 1.0, -1e19, 1.0)
+        : float4((bits >> 23) - 127, mantissa, log2(size), 1.0);
 }
 ";
     let (head, body) = source.split_once(HEAD).expect("the head of an MSL source");

@@ -294,12 +294,15 @@ impl Lowering<'_> {
     /// `logp` of model 1: the exponent, the mantissa from one to two, the logarithm and one.
     ///
     /// Only Microsoft's rasterizers show the four results. Of zero the
-    /// exponent is the logarithm's, and the mantissa is one.
+    /// exponent is the logarithm's and the mantissa one, of an infinite number
+    /// they are 128 and one, which its bits spell.
     fn split_logarithm(&mut self, inst: &Instruction, mask: u8) -> Result<Lanes, AirError> {
         /// The largest exponent whose power has a reciprocal that is no denormal.
         ///
         /// Numbers twice as large are among those the correction finds.
         const LARGEST_EXPONENT: f32 = 126.0;
+        /// The exponent of an infinite number.
+        const INFINITE_EXPONENT: f32 = 128.0;
         let [one, two, half] = [1.0, 2.0, 0.5].map(|value| self.builder.f32(value));
         let mut result = [self.zero, self.zero, self.zero, one];
         let [.., x] = self.read(inst, 0, 0b1000)?;
@@ -322,6 +325,12 @@ impl Lowering<'_> {
             let exponent = builder.select(is_below, lower, exponent);
             let mantissa = builder.select(is_above, halved, mantissa);
             let mantissa = builder.select(is_below, double, mantissa);
+            builder.allow_non_finite();
+            let [infinite, highest] =
+                [f32::INFINITY, INFINITE_EXPONENT].map(|value| builder.f32(value));
+            let is_infinite = builder.fcmp(FloatCompare::Equal, size, infinite);
+            let exponent = builder.select(is_infinite, highest, exponent);
+            let mantissa = builder.select(is_infinite, one, mantissa);
             result[0] = unless_tiny(builder, size, -RECIPROCAL_OF_ZERO, exponent);
             result[1] = unless_tiny(builder, size, 1.0, mantissa);
         }
