@@ -257,8 +257,12 @@ impl Legacy<'_> {
         }
     }
 
-    /// The texture instructions of a phase of `ps_1_4`; `earlier` are temporaries of the first.
-    fn address_registers(&mut self, earlier: u32) {
+    /// The texture instructions of a phase of `ps_1_4` behind the `count` it has.
+    ///
+    /// `earlier` are temporaries of the first phase.
+    fn address_registers(&mut self, earlier: u32, mut count: u32) {
+        /// The texture instructions a phase has room for.
+        const MOST: u32 = 6;
         let mut earlier = indices(earlier, self.temporaries);
         let mut tested_register = None;
         if !earlier.is_empty() && self.writer.one_in(4) {
@@ -270,12 +274,14 @@ impl Legacy<'_> {
                 r(index)
             };
             self.writer.op(TEXKILL, tested.all(), &[]);
+            count += 1;
         }
         for index in 0..self.temporaries {
             // An instruction names a stage once, and reads none of this block.
-            if tested_register == Some(index) || self.writer.one_in(2) {
+            if tested_register == Some(index) || self.writer.one_in(2) || count == MOST {
                 continue;
             }
+            count += 1;
             let bit = 1 << index;
             if !earlier.is_empty() && self.writer.one_in(2) {
                 let source = r(self.writer.pick(&earlier)).swizzle([0, 1, 2, 2]);
@@ -523,9 +529,10 @@ impl Legacy<'_> {
     /// The phases of `ps_1_4`; without a `phase` a shader is all second phase.
     fn phases(&mut self) {
         let mut earlier = 0;
+        let mut used = 0;
         if !self.writer.one_in(4) {
             self.has_colors = false;
-            self.address_registers(0);
+            self.address_registers(0, 0);
             self.start();
             if self.writer.one_in(2) {
                 let base = self.operand(RGB, &mut Ports::default());
@@ -545,11 +552,12 @@ impl Legacy<'_> {
             earlier = self.colored;
             if self.colored & (1 << 5) != 0 && !self.writer.one_in(3) {
                 self.writer.op(TEXDEPTH, r(5).all(), &[]);
+                used = 1;
                 // The register is gone afterwards.
                 self.temporaries = 5;
             }
         }
-        self.address_registers(earlier);
+        self.address_registers(earlier, used);
     }
 }
 

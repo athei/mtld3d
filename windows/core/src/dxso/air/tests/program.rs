@@ -368,9 +368,19 @@ impl Program {
     }
 
     /// Add a declaration or a definition, whose operands are not all registers.
+    ///
+    /// D3D9 wants all of them ahead of the instructions, so it goes there.
     fn definition(mut self, opcode: u32, operands: &[u32]) -> Self {
-        self.0.push(opcode | self.length(operands.len()));
-        self.0.extend(operands);
+        let is_definition =
+            |range: &Range<usize>| matches!(self.0[range.start] & 0xFFFF, DCL | DEF | DEFI | DEFB);
+        let ranges = self.ranges().into_iter();
+        let last = ranges.take_while(is_definition).last();
+        let at = last.map_or(1, |range| range.end);
+        let token = opcode | self.length(operands.len());
+        self.0.splice(
+            at..at,
+            std::iter::once(token).chain(operands.iter().copied()),
+        );
         self
     }
 
