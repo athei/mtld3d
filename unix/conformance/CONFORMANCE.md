@@ -80,7 +80,7 @@ A key with no entries yet makes its leg's run report every failing site as
 new and fail, and the runner says so in one line naming the key and `make
 conformance-baseline`. The header's `Wine:` line is one for the file and
 names the build of the tests every section was recorded against,
-`wine-12.0-rc3-233-g6de300c5ae`: the version of the Wine the tests were built
+`wine-12.0-rc3-240-gc8d00efb0e`: the version of the Wine the tests were built
 from, never of the Wine that runs them. The Makefile tells the runner that
 version (`--tests-wine-version`) from the first of these that answers:
 
@@ -196,7 +196,7 @@ redact it.
 The test binaries are the `{i386,x86_64}-windows/d3d9_test.exe` of the
 pinned Mach9 release (athei/mach9), under its `lib/wine/tests`, and every
 leg runs that one build: a site is named by its `file:line`, which moves
-between Wine versions (v0.9.1 ships Wine 12.0-rc3's tests), so one
+between Wine versions (v0.9.2 ships Wine 12.0-rc3's tests), so one
 classification list can only serve one build of the tests. `WINE_TESTS`
 names the directory. Unless it is given, the conformance targets run the
 tests of the release the Makefile pins (`WINE_RELEASE`), which `make
@@ -1350,7 +1350,7 @@ they disagree. When a re-baseline adds or removes sites, update the matching
 cluster block (and its rationale) in the same commit.
 
 Line numbers refer to the build of the tests the baseline header names,
-Wine 12.0-rc3's (`wine-12.0-rc3-233-g6de300c5ae`, v0.9.1's), including the
+Wine 12.0-rc3's (`wine-12.0-rc3-240-gc8d00efb0e`, v0.9.2's), including the
 dated notes below, which were renumbered from Wine 11.0's, then Wine
 11.19's, Wine 11.20's and Wine 11.21's lines with the rest; a note's
 "from <line> to <line>" pair keeps the lines of the two builds it compares.
@@ -1385,6 +1385,15 @@ device constructor and takes the device's vtable out of it, as a game's
 online client does. The i686 build carries that sequence as constant data
 (`windows/d3d9/src/platform/win32/vtable_marker.rs`). The test's checks
 behind that line, which ran for the first time then, pass.)
+(The header moved from `wine-12.0-rc3-233-g6de300c5ae`, v0.9.1's, to
+`wine-12.0-rc3-240-gc8d00efb0e`, v0.9.2's. `dlls/d3d9/tests`,
+`dlls/d3d8/tests` and `include/wine/test.h` are the same in both, so no
+`Sites:` token moves. Recorded locally on an Apple Silicon machine under
+v0.9.2's own Wine with its test binaries, on the four keys, with no new site
+on any key. The flaky and ceiling pins kept their values: test_wndproc 4471
+and 4476 and test_cursor_clipping 14946 read 0 on every key, and test_fetch4
+15786 read 3, all tolerated. Every other site read its old count on every
+key.)
 (The header moved from `wine-12.0-rc3-185-g5f1357d9069`, v0.9.0's, to
 `wine-12.0-rc3-233-g6de300c5ae`, v0.9.1's. `dlls/d3d9/tests` and
 `dlls/d3d8/tests` are the same in both, so no `Sites:` token moves. Recorded
