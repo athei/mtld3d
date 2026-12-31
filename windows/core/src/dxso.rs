@@ -7,6 +7,10 @@
 //! standalone translation unit containing a single entry point, `VS_ENTRY`
 //! or `PS_ENTRY`. A render pipeline can mix any VS source with any PS source.
 
+#[cfg(test)]
+#[macro_use]
+mod test_device;
+
 pub mod air;
 mod emit;
 mod ff;

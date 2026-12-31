@@ -1,7 +1,5 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use objc2_metal::MTLCreateSystemDefaultDevice;
-
 use super::*;
 
 fn stamp(seq: u64, draw: &AtomicU64, upload: &AtomicU64) -> SubmitStamp {
@@ -11,7 +9,7 @@ fn stamp(seq: u64, draw: &AtomicU64, upload: &AtomicU64) -> SubmitStamp {
 /// A set in flight on an earlier submission is never handed out again until it retires.
 #[test]
 fn a_plane_set_waits_for_its_submission_to_retire() {
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device");
+    let device = crate::metal::test_device().expect("Metal device");
     let (draw, upload) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut pool = PlanePool::default();
     let first = stamp(2, &draw, &upload);
@@ -37,7 +35,7 @@ fn a_plane_set_waits_for_its_submission_to_retire() {
 /// Two transfers in one command buffer share a set; one transfer's two sets differ.
 #[test]
 fn one_command_buffer_reuses_a_set_but_input_and_output_differ() {
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device");
+    let device = crate::metal::test_device().expect("Metal device");
     let (draw, upload) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut pool = PlanePool::default();
     let s = stamp(2, &draw, &upload);
@@ -67,7 +65,7 @@ fn one_command_buffer_reuses_a_set_but_input_and_output_differ() {
 /// A set too small for the transfer, or lacking a stencil plane, is not reused.
 #[test]
 fn a_set_is_reused_only_when_its_planes_fit() {
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device");
+    let device = crate::metal::test_device().expect("Metal device");
     let (draw, upload) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut pool = PlanePool::default();
     let s = stamp(2, &draw, &upload);
@@ -91,7 +89,7 @@ fn a_set_is_reused_only_when_its_planes_fit() {
 /// Retired sets beyond the spares go at the end of a submission.
 #[test]
 fn retired_plane_sets_are_trimmed() {
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device");
+    let device = crate::metal::test_device().expect("Metal device");
     let (draw, upload) = (AtomicU64::new(0), AtomicU64::new(0));
     let mut pool = PlanePool::default();
     for seq in 2..8 {

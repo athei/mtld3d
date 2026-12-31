@@ -182,6 +182,8 @@ Carry the cfg predicate verbatim. `perf.rs` declares `#[cfg(all(test, perf_track
 
 Two things do not move. A `#[cfg(test)]` helper that is an inherent method on a production type stays in the parent next to that type (`passes.rs` keeps a test-only `emit_scissor`), as does a `#[cfg(test)] pub fn` the tests import through `super::` (`log_helpers.rs` keeps `first_seen`).
 
+A test takes its Metal device from the `test_device` of its crate (`unix/unix/src/metal/test_device.rs`, `windows/core/src/dxso/test_device.rs`), never from `MTLCreateSystemDefaultDevice`. Every process that calls that function leaves a Mach port in `WindowServer` for good, each test is a process, and at some 300,000 ports macOS logs the user out.
+
 Watch relative paths on the way out: `include_str!` resolves against the containing file, so a path that was `../tests/fixtures/x.txt` inline becomes `../../tests/fixtures/x.txt` one directory down.
 
 ## End-to-end tests are listed in `COVERAGE.md`

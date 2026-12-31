@@ -27,6 +27,8 @@ mod sampler;
 mod shader;
 mod shared_texture;
 pub mod submission;
+#[cfg(test)]
+mod test_device;
 mod texture;
 mod transient;
 mod upload_quad;
@@ -54,6 +56,8 @@ pub use record::DeviceRecord;
 pub use sampler::{create_sampler_state, destroy_sampler_state};
 pub use shader::{compile_shader_library, destroy_function, destroy_library};
 pub use shared_texture::{create_shared_texture, open_shared_texture};
+#[cfg(test)]
+pub use test_device::test_device;
 pub use texture::{
     OPAQUE_BLACK, TRANSPARENT_BLACK, TextureClearBatch, clear_new_color_textures,
     create_backbuffer, create_color_target, create_depth_stencil_state, create_depth_texture,

@@ -2,9 +2,8 @@
 
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDepthStencilDescriptor, MTLLanguageVersion,
-    MTLPixelFormat, MTLRenderPipelineDescriptor, MTLResourceOptions, MTLSamplerDescriptor,
-    MTLTextureDescriptor,
+    MTLCompileOptions, MTLDepthStencilDescriptor, MTLLanguageVersion, MTLPixelFormat,
+    MTLRenderPipelineDescriptor, MTLResourceOptions, MTLSamplerDescriptor, MTLTextureDescriptor,
 };
 
 use super::*;
@@ -74,8 +73,8 @@ fn borrow_reads_through_the_canonical_retain<K: ToMetalProtocol>(
 /// An index or vertex buffer binding borrows its `MTLBuffer`.
 #[test]
 fn buffer_handle_borrows_without_a_refcount_bump() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let buffer = device
@@ -89,8 +88,8 @@ fn buffer_handle_borrows_without_a_refcount_bump() {
 /// A texture binding, and a blit endpoint, borrow their `MTLTexture`.
 #[test]
 fn texture_handle_borrows_without_a_refcount_bump() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     // SAFETY: plain descriptor factory; the arguments describe a 1x1 texture.
@@ -113,8 +112,8 @@ fn texture_handle_borrows_without_a_refcount_bump() {
 /// A sampler binding borrows its `MTLSamplerState`.
 #[test]
 fn sampler_state_handle_borrows_without_a_refcount_bump() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let sampler = device
@@ -128,8 +127,8 @@ fn sampler_state_handle_borrows_without_a_refcount_bump() {
 /// A depth-stencil bind borrows its `MTLDepthStencilState`.
 #[test]
 fn depth_stencil_state_handle_borrows_without_a_refcount_bump() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let state = device
@@ -145,8 +144,8 @@ fn depth_stencil_state_handle_borrows_without_a_refcount_bump() {
 /// A pipeline bind borrows its `MTLRenderPipelineState`.
 #[test]
 fn render_pipeline_state_handle_borrows_without_a_refcount_bump() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let options = MTLCompileOptions::new();
@@ -185,8 +184,8 @@ fn render_pipeline_state_handle_borrows_without_a_refcount_bump() {
 /// loser's retain must be dropped rather than leaked with its `u64`.
 #[test]
 fn keep_first_releases_the_losing_handle() {
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let first = device

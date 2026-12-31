@@ -54,9 +54,8 @@ use objc2::{
 use objc2_foundation::{NSDictionary, NSError, NSLocalizedDescriptionKey, NSString};
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLOrigin, MTLPixelFormat,
-    MTLResource, MTLResourceOptions, MTLSharedEvent, MTLSize, MTLStorageMode, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage,
+    MTLCommandQueue, MTLDevice, MTLOrigin, MTLPixelFormat, MTLResource, MTLResourceOptions,
+    MTLSharedEvent, MTLSize, MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 use objc2_metal_fx::MTLFXSpatialScalerColorProcessingMode;
 
@@ -898,7 +897,7 @@ fn encode_test_upload(
 }
 
 fn test_queue() -> Retained<ProtocolObject<dyn MTLCommandQueue>> {
-    let device = MTLCreateSystemDefaultDevice().expect("Metal device");
+    let device = crate::metal::test_device().expect("Metal device");
     device.newCommandQueue().expect("command queue")
 }
 

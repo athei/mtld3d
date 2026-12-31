@@ -7,9 +7,9 @@
 
 use super::{
     program::{
-        ADD, BIASED, BREAKC, CALL, DSX, DSY, ELSE, ENDIF, ENDREP, GREATER, IF, IFC, LABEL, LESS,
-        MOV, MUL, P0, PROJECTED, RCP, REP, RET, SETP, TEXKILL, TEXLD, VPOS, a, boolean, int, label,
-        r, s,
+        ADD, BIASED, BREAKC, CALL, DSX, DSY, Dst, ELSE, ENDIF, ENDREP, GREATER, IF, IFC, LABEL,
+        LESS, MOV, MUL, P0, PROJECTED, RCP, REP, RET, SETP, TEXKILL, TEXLD, VPOS, a, boolean, int,
+        label, r, s,
     },
     *,
 };
@@ -380,6 +380,48 @@ fn those_of_the_position_are_constant() {
             }
         }
     }
+}
+
+/// How many derivatives Metal takes for an instruction with the place of the pixel in a block.
+fn of_the_place(opcode: u32, target: Dst, operand: Src, flags: VariantFlags) -> usize {
+    let program = start()
+        .declare_raster(VPOS)
+        .op(MOV, r(0).all(), &[c(0).read()]);
+    let sources = [operand, s(0).read()];
+    let count = if opcode == TEXLD { 2 } else { 1 };
+    let program = program
+        .bare(IFC | LESS, &VARYING)
+        .op(opcode, target, &sources[..count])
+        .bare(ENDIF, &[])
+        .op(MOV, oc(0).all(), &[r(0).read()]);
+    let variant = VariantKey { flags, ..targets() };
+    gradients(&program, variant)
+}
+
+/// The lanes behind the place hold the depth, which has the slope of the triangle.
+#[test]
+fn the_depth_behind_the_place_is_no_constant() {
+    let plain = VariantFlags::empty();
+    let cases = [
+        ("the place", DSX, r(0).write(0b0011), VPOS.read(), 0),
+        ("the depth", DSX, r(0).write(0b0100), VPOS.read(), 1),
+        ("the depth in x", DSY, r(0).write(0b0001), VPOS.lane(2), 1),
+        ("the last lane", DSY, r(0).write(0b0001), VPOS.lane(3), 1),
+        ("a texel at the place", TEXLD, r(0).all(), VPOS.read(), 1),
+        ("a texel at the depth", TEXLD, r(0).all(), VPOS.lane(2), 0),
+    ];
+    for (name, opcode, target, operand, expected) in cases {
+        let count = of_the_place(opcode, target, operand, plain);
+        assert_eq!(count, expected, "{name}");
+    }
+}
+
+/// In a target of another size than the application asked for, a pixel is not one step.
+#[test]
+fn the_place_in_a_scaled_target_is_no_constant() {
+    let count = |flags| of_the_place(DSX, r(0).write(0b0011), VPOS.read(), flags);
+    assert_eq!(count(VariantFlags::empty()), 0);
+    assert_eq!(count(VariantFlags::VPOS_SCALE), 2);
 }
 
 /// Model 2 names the coordinates `t0` to `t7` and the colours `v0` and `v1`.

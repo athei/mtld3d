@@ -38,6 +38,10 @@ use std::{
 };
 
 // A file directly under `examples/` would be built as an example of its own.
+#[macro_use]
+#[path = "../src/dxso/test_device.rs"]
+mod test_device;
+
 #[path = "air_parity/build.rs"]
 mod build;
 #[path = "air_parity/corpus.rs"]
@@ -48,6 +52,8 @@ mod emit;
 mod fixed;
 #[path = "air_parity/gpu.rs"]
 mod gpu;
+#[path = "../src/dxso/air/tests/limits.rs"]
+mod limits;
 #[path = "air_parity/metal.rs"]
 mod metal;
 #[path = "air_parity/native.rs"]

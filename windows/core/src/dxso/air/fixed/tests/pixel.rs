@@ -59,15 +59,15 @@ fn each_texture_type_is_sampled_and_projected() {
             "volume",
             volume,
             0,
-            [0.6875, 0.375, 0.75, 2.0],
-            [5.0, 1.0, 1.0, 0.0],
+            [0.1875, 0.125, 0.75, 2.0],
+            [1.0, 0.0, 1.0, 0.0],
         ),
         (
             "projected volume",
             volume,
             1,
-            [0.6875, 0.75, 1.5, 2.0],
-            [2.0, 1.0, 1.0, 0.0],
+            [0.4375, 0.25, 1.5, 2.0],
+            [1.0, 0.0, 1.0, 0.0],
         ),
         (
             "depth",
@@ -343,8 +343,8 @@ fn equal_shader() -> Program {
     });
     let color = r(2).write(0b0111);
     start
-        .op(MUL, r(2).all(), &[r(1).read(), r(0).read()])
-        .op(MUL, color, &[r(1).read(), v(0).read()])
+        .op(MUL, r(2).all().saturate(), &[r(1).read(), r(0).read()])
+        .op(MUL, color.saturate(), &[r(1).read(), v(0).read()])
         .op(ADD, color.saturate(), &[r(2).read(), v(1).read()])
         .op(MOV, oc(0).all(), &[r(2).read()])
 }

@@ -32,7 +32,7 @@ impl Writer<'_> {
                     return if self.profile == Profile::Vs1 {
                         c(base).relative_in_model_1()
                     } else if self.is_counted && self.one_in(2) {
-                        c(base).relative_to_counter()
+                        c(base).counted()
                     } else {
                         let lane = self.index(4);
                         c(base).relative(a(0), lane)
@@ -55,7 +55,7 @@ impl Writer<'_> {
                     // The counter ends below the eight inputs.
                     ports.inputs.push(0);
                     ports.relative_input = true;
-                    return v(0).relative_to_counter();
+                    return v(0).counted();
                 }
                 if ports.relative_input {
                     return r(self.index(4)).read();

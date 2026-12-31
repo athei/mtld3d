@@ -112,6 +112,11 @@ impl Lowering<'_> {
                 let [x, y] = slopes;
                 Ok(Lod::Gradient(x, y))
             }
+            // In a branch, Metal takes the slope from a neighbour that did not
+            // load the constant. A bias does not change a slope of zero.
+            _ if operand(inst, 0)?.reg.kind == RegKind::Const => {
+                Ok(sampling::finest_level(self.builder, bias_row))
+            }
             _ => {
                 let named = inst.flags.contains(InstrFlags::TEX_BIASED).then_some(last);
                 let lod = sampling::implicit_level(self.builder, slot, bias_row, named);

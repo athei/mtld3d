@@ -25,7 +25,7 @@ use super::{
             opcode::Opcode,
         },
         FunctionBuilder, Intrinsic, Value,
-        parts::Lanes,
+        parts::{Lanes, lanes},
     },
     FILE, Interface, Lowering, Source,
 };
@@ -187,7 +187,7 @@ impl Lowering<'_> {
         let slopes = match input.entry {
             Some(entry) if input.is_projected => self.slopes.projected[usize::from(entry)]?,
             Some(entry) => self.slopes.plain[usize::from(entry)]?,
-            None => self.position_slopes()?,
+            None => self.position_slopes(inst)?,
         };
         let swizzle = inst.srcs.first()?.swizzle.0;
         // The sign of a projected coordinate cancels out.
@@ -206,12 +206,19 @@ impl Lowering<'_> {
 
     /// The derivatives of the position of the pixel, whose first two lanes count pixels.
     ///
-    /// `None` in a scaled target, where they do not grow evenly.
-    fn position_slopes(&mut self) -> Option<[Lanes; 2]> {
+    /// `None` in a scaled target, where they do not grow evenly, and for an
+    /// instruction that uses the depth behind them, whose slope the triangle has.
+    fn position_slopes(&mut self, inst: &Instruction) -> Option<[Lanes; 2]> {
         let Interface::Pixel(inputs) = &self.interface else {
             return None;
         };
-        if !inputs.counts_pixels() {
+        let used = match inst.opcode {
+            Opcode::TexLd => 0b0011,
+            _ => inst.dst?.write_mask.0,
+        };
+        let swizzle = inst.srcs.first()?.swizzle.0;
+        let uses_depth = lanes(used).any(|lane| swizzle[usize::from(lane)] > 1);
+        if uses_depth || !inputs.counts_pixels() {
             return None;
         }
         let [zero, one] = [0.0, 1.0].map(|value| self.builder.f32(value));

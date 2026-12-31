@@ -116,7 +116,7 @@ fn check(
     emitter.set_infinite_powers(true);
     let infinite = shader.air(&mut emitter).map(|air| air.bytes().to_vec());
     let infinite = Source::Air(infinite.map_err(|error| format!("{error:?}"))?);
-    let twin = shader.msl();
+    let twin = shader.twin();
     let is_vertex = shader.is_vertex();
     let partner = Source::Msl(if is_vertex {
         scene::showing_pixel_stage(&twin)
@@ -164,7 +164,7 @@ fn check(
     }
     Ok(Checked {
         agreement,
-        code: machine_code(shader, [&air, &msl], work)?,
+        code: machine_code(shader, [&air, &Source::Msl(shader.msl())], work)?,
     })
 }
 

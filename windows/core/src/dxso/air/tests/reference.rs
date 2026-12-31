@@ -241,7 +241,12 @@ impl Call<'_> {
         } else {
             RegKind::ColorOut
         };
-        let colors = [0, 1, 2, 3].map(|index| register(output, index).unwrap_or(ZERO_ROW));
+        let mut colors = [0, 1, 2, 3].map(|index| register(output, index).unwrap_or(ZERO_ROW));
+        if self.program.major < 2 {
+            // The text names no limit of the final colour of model 1. Both of Microsoft's
+            // devices have one, in front of the alpha test, the fog and the blending.
+            colors[0] = colors[0].map(Number::saturate);
+        }
         let [_, _, z, w] = fed.get("position", at).expect("the position");
         let raster = Raster {
             fog: fed.get("fog", at).expect("the fog")[0],
@@ -585,7 +590,10 @@ fn pixel_slot(slot: u16, variant: VariantKey, inputs: &Inputs) -> Slot {
     let image = if is_depth {
         Image::Depth
     } else {
-        image(bound_sampler_type(variant, slot))
+        match image(bound_sampler_type(variant, slot)) {
+            Image::Varied => inputs.image,
+            other => other,
+        }
     };
     let reading = if has(variant.fetch4_mask) {
         // A depth texture has one lane.
@@ -602,7 +610,7 @@ fn pixel_slot(slot: u16, variant: VariantKey, inputs: &Inputs) -> Slot {
     } else {
         Reading::Color
     };
-    let is_moved = has(variant.point_filter_mask) && image == Image::Varied;
+    let is_moved = has(variant.point_filter_mask) && matches!(image, Image::Varied | Image::Signed);
     let has_table = variant.flags.contains(VariantFlags::LOD_BIAS);
     let [bias, gradient_scale, level_bias, finest] = if has_table {
         inputs.lod_bias[at]

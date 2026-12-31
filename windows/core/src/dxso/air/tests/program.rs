@@ -214,8 +214,8 @@ impl Reg {
         Src(token | RELATIVE, Some(index))
     }
 
-    /// The counter of the loop plus this register; it has one lane and no swizzle.
-    pub const fn relative_to_counter(self) -> Src {
+    /// The loop counter plus this register; D3D9 allows the counter no swizzle.
+    pub const fn counted(self) -> Src {
         let Src(token, _) = self.read();
         let Src(index, _) = AL.read();
         Src(token | RELATIVE, Some(index))
@@ -301,6 +301,11 @@ impl Program {
     pub fn vertex(major: u32) -> Self {
         let minor = u32::from(major == 1);
         Self(vec![0xFFFE_0000 | (major << 8) | minor])
+    }
+
+    /// `vs_2_x`, which has predicates.
+    pub fn vertex_2_x() -> Self {
+        Self(vec![0xFFFE_0201])
     }
 
     pub fn pixel(major: u32) -> Self {

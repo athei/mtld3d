@@ -14,9 +14,8 @@ use super::*;
 /// to the game first.
 #[test]
 fn clear_quad_msl_compiles_under_metal() {
-    use objc2_metal::MTLCreateSystemDefaultDevice;
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil — skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     let source = NSString::from_str(CLEAR_QUAD_MSL);
@@ -37,9 +36,8 @@ fn clear_quad_msl_compiles_under_metal() {
 /// The generated multi-target colour function compiles for every present mask.
 #[test]
 fn multi_target_clear_quad_msl_compiles_under_metal() {
-    use objc2_metal::MTLCreateSystemDefaultDevice;
-    let Some(device) = MTLCreateSystemDefaultDevice() else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil — skipping");
+    let Some(device) = crate::metal::test_device() else {
+        eprintln!("no Metal device, skipping");
         return;
     };
     for mask in 1..=7u8 {

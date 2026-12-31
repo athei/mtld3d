@@ -658,7 +658,7 @@ pub fn pixel_call(state: &pixel::State) -> (FfPsKey, VariantKey, Inputs) {
     for (slot, stage) in state.stages.iter().enumerate() {
         let bit = 1 << slot;
         match stage.texture {
-            None | Some(Texture::Flat) => {}
+            None | Some(Texture::Flat | Texture::Signed) => {}
             Some(Texture::Cube) => variant.cube_sampler_mask |= bit,
             Some(Texture::Volume) => variant.volume_sampler_mask |= bit,
             Some(Texture::Shadow) => variant.depth_sampler_mask |= bit,

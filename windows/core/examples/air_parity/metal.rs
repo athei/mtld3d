@@ -18,12 +18,12 @@ use objc2_foundation::{NSString, NSURL};
 use objc2_metal::{
     MTLBinaryArchive, MTLBinaryArchiveDescriptor, MTLBlendFactor, MTLClearColor, MTLCommandBuffer,
     MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLCompareFunction,
-    MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDepthClipMode, MTLDepthStencilDescriptor,
-    MTLDevice, MTLLanguageVersion, MTLLibrary, MTLLoadAction, MTLMathMode, MTLOrigin,
-    MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor,
-    MTLRenderPipelineDescriptor, MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor,
-    MTLSamplerMipFilter, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor,
-    MTLTextureType, MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat, MTLViewport,
+    MTLCompileOptions, MTLDepthClipMode, MTLDepthStencilDescriptor, MTLDevice, MTLLanguageVersion,
+    MTLLibrary, MTLLoadAction, MTLMathMode, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
+    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLResourceOptions, MTLSamplerAddressMode, MTLSamplerDescriptor, MTLSamplerMipFilter, MTLSize,
+    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureType,
+    MTLTextureUsage, MTLVertexDescriptor, MTLVertexFormat, MTLViewport,
 };
 
 unsafe extern "C" {
@@ -215,7 +215,7 @@ pub fn bytes(values: &[f32]) -> Vec<u8> {
 /// It loads the stage as the renderer does.
 pub fn loader()
 -> Result<impl Fn(&MTLRenderPipelineDescriptor, bool, &Source) -> Result<(), String>, String> {
-    let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device")?;
+    let device = test_device!().ok_or("no Metal device")?;
     Ok(
         move |descriptor: &MTLRenderPipelineDescriptor, is_vertex: bool, source: &Source| {
             let library = match source {
@@ -310,7 +310,7 @@ pub fn archive(
     layout: Layout,
     scratch: &Path,
 ) -> Result<Vec<u8>, String> {
-    let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device")?;
+    let device = test_device!().ok_or("no Metal device")?;
     let set_stage = loader()?;
     let descriptor = MTLRenderPipelineDescriptor::new();
     set_stage(&descriptor, true, vertex)?;
@@ -340,7 +340,7 @@ pub fn pipelines(
     pairs: &[[&Source; 2]],
     layout: Layout,
 ) -> Result<impl Fn(&Call) -> Draw + use<>, String> {
-    let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device")?;
+    let device = test_device!().ok_or("no Metal device")?;
     let queue = device.newCommandQueue().ok_or("no command queue")?;
     let set_stage = loader()?;
     let mut pipelines = Vec::new();

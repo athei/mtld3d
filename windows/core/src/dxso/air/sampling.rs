@@ -280,6 +280,15 @@ pub fn gather(
     Ok(Texel::Gathered(texels))
 }
 
+/// The finest level of a stage, that of a coordinate with the same value in every pixel.
+pub fn finest_level(builder: &mut FunctionBuilder, bias_row: Option<Value>) -> Lod {
+    let zero = builder.f32(0.0);
+    Lod::Level(bias_row.map_or(zero, |row| {
+        let finest = builder.extract(row, 3);
+        builder.call(Intrinsic::Max, &[finest, zero])
+    }))
+}
+
 /// The level of a sample that names none, with the bias it names.
 pub fn implicit_level(
     builder: &mut FunctionBuilder,
@@ -290,11 +299,7 @@ pub fn implicit_level(
     if matches!(slot.read, Read::Compare | Read::Depth | Read::RedDepth) {
         // Depth has no implicit level: next to a discarded fragment the
         // derivatives it would come from are undefined.
-        let zero = builder.f32(0.0);
-        return Lod::Level(bias_row.map_or(zero, |row| {
-            let finest = builder.extract(row, 3);
-            builder.call(Intrinsic::Max, &[finest, zero])
-        }));
+        return finest_level(builder, bias_row);
     }
     let bias = bias_row.map(|row| builder.extract(row, 0));
     match (named, bias) {

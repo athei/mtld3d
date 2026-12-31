@@ -14,8 +14,11 @@ use mtld3d_shared::mtl::{
     VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
 
-use super::metal::{
-    self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, attribute_floats, bytes,
+use super::{
+    limits,
+    metal::{
+        self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, attribute_floats, bytes,
+    },
 };
 use crate::{
     dxso::{
@@ -157,10 +160,17 @@ impl PixelShader<'_> {
         Varyings::new(&extras, variant.flags.contains(VariantFlags::FLAT_SHADE))
     }
 
+    /// The MSL twin, with the limits of model 1 and of the texture stages that only AIR has.
     fn msl(&self, variant: VariantKey) -> String {
         match *self {
-            Self::Program(program) => emit_ps_programmable(program, variant).expect("the MSL twin"),
-            Self::Fixed(key) => emit_ps_ff(key, variant),
+            Self::Program(program) => {
+                let twin = emit_ps_programmable(program, variant).expect("the MSL twin");
+                if program.major > 1 {
+                    return twin;
+                }
+                limits::limit_last_color(&twin)
+            }
+            Self::Fixed(key) => limits::limit_stages(&emit_ps_ff(key, variant)),
         }
     }
 }
@@ -194,6 +204,16 @@ impl Varyings {
         members.push(whole("point_size", "float point_size [[point_size]];"));
         members.extend(extras.iter().map(|extra| float4(varying_name(*extra))));
         Self(members)
+    }
+
+    /// The members of a stage of a test that returns its first two texture coordinates.
+    ///
+    /// The stage declares them itself, in this order and with these names.
+    pub fn of_two_coordinates() -> Self {
+        let mut all = Self::new(&[], false);
+        let names = ["position", "point_size", "texcoord0", "texcoord1"];
+        all.0.retain(|(name, _)| names.contains(&name.as_str()));
+        all
     }
 
     /// The members a pixel stage can read.
@@ -342,6 +362,8 @@ pub struct Inputs {
     pub clip: [[f32; 4]; 6],
     /// Half a pixel, the depth clamp, the scale of the target and the depth bias.
     pub fixup: [f32; 5],
+    /// What a pixel shader reads from a 2D texture without a comparison.
+    pub image: Image,
     /// The attributes of a vertex shader, or what the varyings of a pixel shader come from.
     pub attributes: Vec<f32>,
     /// Per stage of model 1: the bump matrix, then luminance scale and offset.
@@ -377,6 +399,7 @@ impl Inputs {
             position_scale: [1.5, 2.25],
             point: [11.0, 8.0, 16.0, 0.0],
             clip: std::array::from_fn(|_| random.row()),
+            image: Image::Varied,
             attributes: (0..POINTS * VERTEX_FLOATS)
                 .map(|_| random.operand())
                 .collect(),
@@ -390,6 +413,24 @@ impl Inputs {
             inverse_view: std::array::from_fn(|_| random.row()),
             fixup: [0.01, -0.02, 1.0, 1.25, 0.03],
         }
+    }
+
+    /// As [`Self::new`], with a point of its own for every vertex.
+    pub fn points(seed: u64) -> Self {
+        let mut inputs = Self::new(seed);
+        inputs.point = [8.0, 8.0, 8.0, 0.0];
+        let vertices = inputs.attributes.chunks_mut(VERTEX_FLOATS);
+        for (number, vertex) in (0..256_u16).zip(vertices) {
+            let [x, y] = [number % 16, number / 16].map(|at| (f32::from(at) + 0.5) / 8.0 - 1.0);
+            vertex[..4].copy_from_slice(&[x, y, 0.5, 1.0]);
+        }
+        inputs
+    }
+
+    /// The first sixteen attributes of every vertex.
+    pub fn vertices(&self) -> impl Iterator<Item = &[[f32; 4]]> {
+        let vertices = self.attributes.chunks(VERTEX_FLOATS);
+        vertices.map(|vertex| vertex.as_chunks().0)
     }
 
     /// Set a float constant.
@@ -788,7 +829,10 @@ fn compare_pixel_shader(
 fn pixel_call(is_point: bool, variant: VariantKey, inputs: &Inputs) -> Draw {
     let textures = (0..16).map(|slot| {
         if variant.depth_sampler_mask & (1 << slot) == 0 {
-            image(bound_sampler_type(variant, slot))
+            match image(bound_sampler_type(variant, slot)) {
+                Image::Varied => inputs.image,
+                other => other,
+            }
         } else {
             Image::Depth
         }
@@ -875,6 +919,46 @@ pub fn draw_vertex(
     Ok(draw_vertices(&Source::Air(&air), shader, true, inputs))
 }
 
+/// The first texture coordinates a vertex shader returns for each vertex of [`Inputs::points`].
+///
+/// The outer list has one entry per coordinate.
+pub fn coordinates(program: &DxsoProgram, inputs: &Inputs, count: usize) -> Vec<Vec<[f32; 4]>> {
+    let shader = VertexShader::Program(program, (u16::MAX, 0, VsSamplerKinds::default()));
+    let air = shader.air(&mut Emitter::new()).expect("AIR");
+    coordinates_of(&Source::Air(&air), &shader.varyings(), inputs, count)
+}
+
+/// As [`coordinates`], for a vertex stage that returns `varyings` and samples nothing.
+pub fn coordinates_of(
+    vertex: &Source<'_>,
+    varyings: &Varyings,
+    inputs: &Inputs,
+    count: usize,
+) -> Vec<Vec<[f32; 4]>> {
+    /// Points along each side of the target, and pixels along each side of a point.
+    const SIDE: usize = 16;
+    const SIZE: usize = POINT_FIELD / SIDE;
+    let pixels = metal::draw(
+        vertex,
+        &Source::Msl(&showing_pixel_stage(varyings)),
+        &showing_targets(u16::MAX.into()),
+        &vertex_call(VsSamplerKinds::default(), true, inputs),
+    );
+    let shown: Vec<_> = varyings.shown().collect();
+    let results = (0..count).map(|index| {
+        let coordinate = format!("texcoord{index}");
+        let at = shown.iter().position(|member| *member == coordinate);
+        let at = at.expect("the shader returns the coordinate");
+        let vertices = (0..SIDE * SIDE).map(|number| {
+            // The first vertex is at the bottom left.
+            let line = (SIDE - 1 - number / SIDE) * SIZE + SIZE / 2;
+            pixels[at % COLORS][line * POINT_FIELD + number % SIDE * SIZE + at / COLORS]
+        });
+        vertices.collect()
+    });
+    results.collect()
+}
+
 /// Draw a vertex stage that returns the varyings of `shader`.
 fn draw_vertices(
     vertex: &Source<'_>,
@@ -883,20 +967,29 @@ fn draw_vertices(
     inputs: &Inputs,
 ) -> Pixels {
     let pixel = showing_pixel_stage(&shader.varyings());
-    let kinds = shader.kinds().unwrap_or_default();
-    let call = Draw {
+    let call = vertex_call(shader.kinds().unwrap_or_default(), points, inputs);
+    let targets = showing_targets(shader.attributes());
+    metal::draw(vertex, &Source::Msl(&pixel), &targets, &call)
+}
+
+/// The draw of a vertex shader.
+fn vertex_call(kinds: VsSamplerKinds, points: bool, inputs: &Inputs) -> Draw {
+    Draw {
         size: POINT_FIELD,
         vertex: inputs.vertex_buffers(),
         pixel: Vec::new(),
         textures: (0..16).map(|slot| image(kinds.kind(slot))).collect(),
         points,
         tile: None,
-    };
-    let targets = Targets {
-        attributes: shader.attributes(),
+    }
+}
+
+/// The targets that show the varyings of a vertex shader with some of the attributes.
+const fn showing_targets(attributes: u32) -> Targets {
+    Targets {
+        attributes,
         colors: COLORS,
-    };
-    metal::draw(vertex, &Source::Msl(&pixel), &targets, &call)
+    }
 }
 
 /// What one vertex of a fixed-function key returns, by the names of the MSL twin.

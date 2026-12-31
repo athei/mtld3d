@@ -5,22 +5,15 @@
 
 use super::{
     program::{
-        ADD, ELSE, ENDIF, EQUAL, GREATER, GREATER_EQUAL, IFC, LESS, LESS_EQUAL, MAX, MIN, MOV,
-        NOT_EQUAL, P0, Reg, SETP, TEXLD, ot, r, raster, s,
+        ADD, ELSE, ENDIF, EQUAL, GREATER, GREATER_EQUAL, IFC, LESS, LESS_EQUAL, MOV, NOT_EQUAL, P0,
+        Reg, SETP, TEXLD, ot, r, raster, s,
     },
     *,
 };
 use crate::dxso::{
     TextureType,
-    air::tests::{metal::CLEAR, scene::VertexShader},
+    air::tests::metal::{CLEAR, Image},
 };
-
-/// Points along each side of the target, one per vertex.
-const SIDE: usize = 16;
-/// Pixels along each side of a point.
-const SIZE: usize = scene::POINT_FIELD / SIDE;
-/// Floats of a vertex.
-const STRIDE: usize = 64;
 
 /// Four lanes of a register.
 type Row = [f32; 4];
@@ -109,18 +102,6 @@ const SIZES: [(&str, Make); 7] = [
     }),
 ];
 
-/// Attributes that give every vertex a point of its own.
-fn points() -> Inputs {
-    let mut inputs = Inputs::new(1);
-    inputs.point = [8.0, 8.0, 8.0, 0.0];
-    let vertices = inputs.attributes.chunks_mut(STRIDE);
-    for (number, vertex) in (0..256_u16).zip(vertices) {
-        let [x, y] = [number % 16, number / 16].map(|at| (f32::from(at) + 0.5) / 8.0 - 1.0);
-        vertex[..4].copy_from_slice(&[x, y, 0.5, 1.0]);
-    }
-    inputs
-}
-
 /// Draw `program` and check the first texture coordinates of every vertex.
 ///
 /// `expected` computes them from the attributes.
@@ -130,23 +111,10 @@ fn check<const COUNT: usize>(
     inputs: &Inputs,
     expected: impl Fn(&[Row]) -> [Row; COUNT],
 ) {
-    let shader = VertexShader::Program(program, PLAIN);
-    let pixels = scene::draw_vertex(&mut Emitter::new(), &shader, inputs).expect("AIR");
-    let varyings = shader.varyings();
-    let shown: Vec<_> = varyings.shown().collect();
-    let positions: [usize; COUNT] = std::array::from_fn(|index| {
-        let coordinate = format!("texcoord{index}");
-        let at = shown.iter().position(|member| *member == coordinate);
-        at.expect("the shader returns the coordinate")
-    });
-    let vertices = inputs.attributes.chunks(STRIDE).enumerate();
-    for (number, vertex) in vertices.take(SIDE * SIDE) {
-        // The first vertex is at the bottom left.
-        let line = (SIDE - 1 - number / SIDE) * SIZE + SIZE / 2;
-        let start = line * scene::POINT_FIELD + number % SIDE * SIZE;
-        let results = positions.map(|at| pixels[at % 4][start + at / 4]);
-        let expected = expected(vertex.as_chunks().0);
-        assert_eq!(results, expected, "{name}, vertex {number}");
+    let drawn = scene::coordinates(program, inputs, COUNT);
+    for (number, vertex) in inputs.vertices().enumerate() {
+        let results: [Row; COUNT] = std::array::from_fn(|index| drawn[index][number]);
+        assert_eq!(results, expected(vertex), "{name}, vertex {number}");
     }
 }
 
@@ -160,8 +128,7 @@ fn choose(program: Program, compare: u32, operands: &[Src; 2]) -> Program {
 
 /// Draw `body` over an attribute of a vertex shader and a texel of a pixel shader.
 ///
-/// An attribute has either sign; a texel is positive. `holds` says from the
-/// value whether the result is [`YES`].
+/// Both have either sign. `holds` says from the value whether the result is [`YES`].
 fn check_value(name: &str, body: impl Fn(Program) -> Program, holds: impl Fn(f32) -> bool) {
     let pick = |x: Row, yes: Row, no: Row| {
         [0, 1, 2, 3].map(|lane| if holds(x[lane]) { yes[lane] } else { no[lane] })
@@ -180,7 +147,7 @@ fn check_value(name: &str, body: impl Fn(Program) -> Program, holds: impl Fn(f32
     let program = body(start).op(MOV, ot(0).all(), &[RESULT.read()]).parse();
     let expected = |vertex: &[Row]| [pick(vertex[1], vertex[2], vertex[3])];
     let of_vertex = format!("{name} of an attribute");
-    check(&of_vertex, &program, &points(), expected);
+    check(&of_vertex, &program, &Inputs::points(1), expected);
 
     let start = pixel_with_inputs()
         .define(9, [0.0; 4])
@@ -198,7 +165,8 @@ fn check_value(name: &str, body: impl Fn(Program) -> Program, holds: impl Fn(f32
             color_out_mask: 0b111,
             ..VariantKey::DEFAULT
         };
-        let inputs = Inputs::new(3);
+        let mut inputs = Inputs::new(3);
+        inputs.image = Image::Signed;
         let result = scene::compare_pixel(&mut Emitter::new(), &program.parse(), variant, &inputs);
         result.expect("AIR").air
     });
@@ -284,39 +252,6 @@ fn a_difference_of_forms_compares_with_zero() {
     }
 }
 
-/// `max` and `min` of an attribute and its negative, a case whose result changed between draws.
-#[test]
-fn the_size_of_an_attribute_is_the_same_in_every_draw() {
-    const DRAWS: usize = 8;
-    let inputs = points();
-    let negative = r(0).swizzle([1, 1, 2, 3]).negated();
-    for (opcode, choose) in [(MAX, f32::max as fn(f32, f32) -> f32), (MIN, f32::min)] {
-        let start = Program::vertex(1).declare(DeclUsage::Position, 0, v(0).all());
-        let program = (1..6)
-            .fold(start, |program, index| {
-                program.declare(DeclUsage::Texcoord, index, v(index).all())
-            })
-            .op(MOV, r(0).all(), &[v(1).read()])
-            .op(MOV, r(3).all(), &[v(4).swizzle([3, 0, 2, 3])])
-            .op(opcode, r(2).all(), &[r(0).read(), negative])
-            .op(MOV, raster(0).all(), &[v(0).read()])
-            .op(MOV, ot(0).all(), &[r(2).read()])
-            .op(MOV, ot(1).all(), &[r(3).read()])
-            .op(MOV, ot(2).all(), &[v(5).read()])
-            .parse();
-        let expected = |vertex: &[Row]| {
-            let [x, y, z, w] = vertex[1];
-            let other = vertex[4];
-            let sizes = [choose(x, -y), choose(y, -y), choose(z, -z), choose(w, -w)];
-            [sizes, [3, 0, 2, 3].map(|lane| other[lane]), vertex[5]]
-        };
-        for draw in 0..DRAWS {
-            let name = format!("opcode {opcode}, draw {draw}");
-            check(&name, &program, &inputs, expected);
-        }
-    }
-}
-
 /// Every comparison of every two forms chooses between other attributes, or the value itself.
 #[test]
 fn forms_of_an_attribute_compare_as_their_values() {
@@ -329,7 +264,7 @@ fn forms_of_an_attribute_compare_as_their_values() {
         [(2, 3), (3, 0), (2, 3)],
     ];
     let lanes = |first: u32| [0, 1, 2, 3].map(|lane| (lane * 3 + first) % 4);
-    let inputs = points();
+    let inputs = Inputs::points(1);
     let pairs = (0..16).map(|at| [at / 4, at % 4]).filter(|[a, b]| a != b);
     let pairs = pairs.map(|pair| pair.map(|at| FORMS[at]));
     let cases = pairs.flat_map(|pair| COMPARISONS.map(|comparison| (pair, comparison)));

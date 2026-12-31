@@ -36,6 +36,30 @@ struct Operation {
     arguments: [u8; 3],
 }
 
+impl Operation {
+    /// Whether the result can be below zero or above one.
+    ///
+    /// Selections, products and blends stay in that range with their
+    /// operands. Of those only a texel can leave it: the constants are packed
+    /// colours, every stage limits its result, and the vertex stage limits
+    /// both colours. A `vs_3_0` does not, but D3D9 pairs it with `ps_3_0` only.
+    fn needs_limit(self) -> bool {
+        let [third, first, second] = self
+            .arguments
+            .map(|argument| u32::from(argument) & D3DTA_SELECTMASK == D3DTA_TEXTURE);
+        match self.op {
+            D3DTOP_SELECTARG1 => first,
+            D3DTOP_MODULATE
+            | D3DTOP_BLENDDIFFUSEALPHA
+            | D3DTOP_BLENDFACTORALPHA
+            | D3DTOP_BLENDCURRENTALPHA => first || second,
+            D3DTOP_LERP => first || second || third,
+            // The others add, subtract, scale or blend by the texel.
+            _ => true,
+        }
+    }
+}
+
 /// The values an operation reads for one lane.
 struct Operands {
     third: Value,
@@ -45,6 +69,8 @@ struct Operands {
     alpha: Value,
     /// What a blend takes of the first argument.
     weight: Value,
+    /// Whether the result can be below zero or above one.
+    needs_limit: bool,
 }
 
 impl Pixel<'_> {
@@ -98,6 +124,7 @@ impl Pixel<'_> {
             return [self.signed_dot(xyz(first), xyz(second)); 4];
         }
         let weight = self.weight(op);
+        let needs_limit = operation.needs_limit();
         let mut result = first;
         for lane in lanes(mask).map(usize::from) {
             let operands = Operands {
@@ -106,6 +133,7 @@ impl Pixel<'_> {
                 second: second[lane],
                 alpha: first[W],
                 weight,
+                needs_limit,
             };
             result[lane] = self.lane(op, &operands);
         }
@@ -125,6 +153,10 @@ impl Pixel<'_> {
         }
     }
 
+    /// One lane of an operation's result, limited to the range from zero to one.
+    ///
+    /// D3D9's text names no limit, but Microsoft's reference rasterizer and
+    /// WARP both have one behind every stage.
     fn lane(&mut self, op: u32, operands: &Operands) -> Value {
         let &Operands {
             third,
@@ -132,19 +164,18 @@ impl Pixel<'_> {
             second,
             alpha,
             weight,
+            needs_limit,
         } = operands;
         let builder = &mut *self.builder;
         let [half, one, two, four] = [0.5, 1.0, 2.0, 4.0].map(|value| builder.f32(value));
-        let sum = match op {
-            D3DTOP_SELECTARG1 => return first,
-            D3DTOP_MODULATE => return builder.fmul(first, second),
+        let result = match op {
+            D3DTOP_SELECTARG1 => first,
+            D3DTOP_MODULATE => builder.fmul(first, second),
             D3DTOP_BLENDDIFFUSEALPHA
             | D3DTOP_BLENDTEXTUREALPHA
             | D3DTOP_BLENDFACTORALPHA
-            | D3DTOP_BLENDCURRENTALPHA => {
-                return builder.call(Intrinsic::Mix, &[second, first, weight]);
-            }
-            D3DTOP_LERP => return builder.call(Intrinsic::Mix, &[second, first, third]),
+            | D3DTOP_BLENDCURRENTALPHA => builder.call(Intrinsic::Mix, &[second, first, weight]),
+            D3DTOP_LERP => builder.call(Intrinsic::Mix, &[second, first, third]),
             D3DTOP_MODULATE2X | D3DTOP_MODULATE4X => {
                 let scale = if op == D3DTOP_MODULATE2X { two } else { four };
                 let product = builder.fmul(first, second);
@@ -188,10 +219,14 @@ impl Pixel<'_> {
                 mtld3d_shared::log_once_warn!(target: LOG_TARGET,
                     "air: unknown texture operation {op}, the stage selects its first argument"
                 );
-                return first;
+                first
             }
         };
-        builder.call(Intrinsic::Saturate, &[sum])
+        if needs_limit {
+            builder.saturate(result)
+        } else {
+            result
+        }
     }
 
     /// The dot product of two colours that stand for directions, in the range of a colour.

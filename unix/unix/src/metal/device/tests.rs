@@ -37,7 +37,7 @@ fn release(caps: &DeviceCaps) {
 #[test]
 fn create_command_queue_hands_out_the_pinned_device() {
     let Some(first) = create_command_queue(None, PresentDebugFlags::empty()) else {
-        eprintln!("MTLCreateSystemDefaultDevice returned nil, skipping");
+        eprintln!("no Metal device, skipping");
         return;
     };
     let second = create_command_queue(None, PresentDebugFlags::empty())
