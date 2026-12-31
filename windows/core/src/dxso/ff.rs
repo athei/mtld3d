@@ -2236,7 +2236,7 @@ fn emit_vs(out: &mut String, vs: &FfVsKey) {
             if has_n {
                 // Clamp to [0,1]: the eye normal is now un-renormalized (unless
                 // D3DRS_NORMALIZENORMALS), so a magnitude > 1 can push the dot
-                // past 1 — D3D9 clamps the diffuse N·L term.
+                // past 1. D3D9 limits only the sum of the lights there.
                 out.push_str("        float ndotl = clamp(dot(n, L), 0.0, 1.0);\n");
                 let _ = writeln!(
                     out,
