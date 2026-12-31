@@ -435,6 +435,8 @@ const fn is_conversion_source(fmt: u32) -> bool {
 /// it). Windowed `CheckDeviceType` shares this predicate on purpose: the
 /// runtime asserts `CheckDeviceType(windowed) == CheckDeviceFormat(RT, bb) &&
 /// CheckDeviceFormatConversion(bb, display)`, so the two must never drift.
+/// A2R10G10B10 converts here and is refused there, being no windowed back
+/// buffer.
 const fn is_format_conversion_supported(src: u32, dst: u32) -> bool {
     if src == dst {
         return true;
@@ -1108,11 +1110,11 @@ extern "system" fn d3d9_check_device_type(
     // The backbuffer must be a colour surface THIS device renders into, and
     // presentable to the display format: in windowed mode via a supported
     // format conversion (the same predicate `CheckDeviceFormatConversion`
-    // answers with, so the two agree for every pair); in fullscreen it must
-    // match the display format's colour family directly. The runtime asserts
-    // `CheckDeviceType(windowed) == CheckDeviceFormat(RT, bb) &&
-    // CheckDeviceFormatConversion(bb, display)`, so the renderable half is
-    // the render-target answer. Only a D3D9 back-buffer format is offered at
+    // answers with, so the two agree for every windowed back-buffer format);
+    // in fullscreen it must match the display format's colour family directly.
+    // The runtime asserts `CheckDeviceType(windowed) ==
+    // CheckDeviceFormat(RT, bb) && CheckDeviceFormatConversion(bb, display)`,
+    // so the renderable half is the render-target answer. Only a D3D9 back-buffer format is offered at
     // all, so a title probing for its back buffer lands on one even where the
     // device would render into a wider format. `CreateDevice` and `Reset`
     // stay lenient and substitute the BGRA8 layer format for any format they
@@ -1328,13 +1330,13 @@ extern "system" fn d3d9_check_device_format(
         return D3DERR_NOTAVAILABLE;
     }
     // D3DUSAGE_AUTOGENMIPMAP needs render-target capability even when the
-    // query does not include D3DUSAGE_RENDERTARGET, so the answer is the
-    // render-target answer for the format: a caller derives the one from the
-    // other and the two must agree. The formats of `uses_noautogen_fallback`
-    // answer NOAUTOGEN too, and their create retains usage with exactly one
-    // backing level and no internal generation flag.
+    // query does not include D3DUSAGE_RENDERTARGET, so a format that does not
+    // render answers NOAUTOGEN. The formats of `uses_noautogen_fallback`
+    // answer it whether or not they render: their create retains usage with
+    // exactly one backing level and no internal generation flag.
     if usage & D3DUSAGE_AUTOGENMIPMAP != 0
-        && !mtld3d_core::format::is_render_target_format(check_format)
+        && (!mtld3d_core::format::is_render_target_format(check_format)
+            || mtld3d_core::format::uses_noautogen_fallback(check_format))
     {
         return D3DOK_NOAUTOGEN;
     }

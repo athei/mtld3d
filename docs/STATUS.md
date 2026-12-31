@@ -37,8 +37,11 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   RGB10A2Unorm storage for 2D, cube and volume resources, including all ten
   RGB bits and two alpha bits; blue is the low lane of the first and red of
   the second. Explicit mip chains and DEFAULT offscreen ColorFill are
-  supported. Render-target, display/backbuffer, sRGB and BUMP usages remain
-  unavailable, and AUTOGEN uses one actual level.
+  supported. Both render as 2D and cube textures and as single-sampled and
+  multisampled `CreateRenderTarget` surfaces, with blending, write masks,
+  read-back and StretchRect. A write under `D3DRS_SRGBWRITEENABLE` stays
+  linear, since Metal has no sRGB twin of either. Display/backbuffer, sRGB
+  and BUMP usages remain unavailable, and AUTOGEN uses one actual level.
 - Signed Q8W8V8U8 textures use native RGBA8Snorm storage across 2D, cube and
   volume resources. All four channels, including alpha, retain signed values.
   Render targets and sRGB are unavailable; AUTOGEN texture/cube requests use

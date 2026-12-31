@@ -563,7 +563,10 @@ fn format_name_renders_mapped_names_and_a_fixed_unknown() {
 
 #[test]
 fn the_render_target_family_holds_the_formats_a_colour_attachment_accepts() {
-    use mtld3d_types::{D3DFMT_A1R5G5B5, D3DFMT_A4R4G4B4, D3DFMT_A8, D3DFMT_L8, D3DFMT_X1R5G5B5};
+    use mtld3d_types::{
+        D3DFMT_A1R5G5B5, D3DFMT_A2B10G10R10, D3DFMT_A2R10G10B10, D3DFMT_A4R4G4B4, D3DFMT_A8,
+        D3DFMT_L8, D3DFMT_X1R5G5B5,
+    };
 
     use super::is_render_target_format;
 
@@ -575,6 +578,8 @@ fn the_render_target_family_holds_the_formats_a_colour_attachment_accepts() {
         D3DFMT_R5G6B5,
         D3DFMT_A1R5G5B5,
         D3DFMT_L8,
+        D3DFMT_A2R10G10B10,
+        D3DFMT_A2B10G10R10,
         D3DFMT_G16R16,
         D3DFMT_A16B16G16R16,
         D3DFMT_R16F,
@@ -1304,7 +1309,7 @@ fn q16w16v16u16_rejects_srgb_write_queries_before_autogen_fallback() {
 }
 
 #[test]
-fn ten_bit_formats_use_native_packed_storage_without_attachment_support() {
+fn ten_bit_formats_render_into_native_packed_storage_without_srgb_or_autogen() {
     for (format, native, name, value) in [
         (
             mtld3d_types::D3DFMT_A2R10G10B10,
@@ -1331,7 +1336,7 @@ fn ten_bit_formats_use_native_packed_storage_without_attachment_support() {
         assert_eq!(super::format_name(format), name);
         assert!(super::uses_noautogen_fallback(format));
         assert!(super::is_volume_texture_format(format));
-        assert!(!super::is_render_target_format(format));
+        assert!(super::is_render_target_format(format));
         assert_eq!(native as u32, value);
         for extra in [0, D3DUSAGE_AUTOGENMIPMAP, D3DUSAGE_QUERY_FILTER] {
             for unsupported in [D3DUSAGE_QUERY_LEGACYBUMPMAP, D3DUSAGE_QUERY_SRGBWRITE] {

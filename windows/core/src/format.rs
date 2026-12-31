@@ -510,21 +510,26 @@ pub const fn is_back_buffer_format(d3d_format: u32, windowed: bool) -> bool {
 /// sampling side does not exclude it. `L8` carries a swizzle too (RRR1), but a
 /// render write lands in `R8Unorm`'s red, which is the channel the swizzle
 /// replicates on reads. `R5G6B5` and `A1R5G5B5` map bit-for-bit to the native
-/// `B5G6R5Unorm` / `BGR5A1Unorm` Metal formats. The float family is
-/// colour-renderable on the Apple GPU family, as Metal's pixel-format
-/// capability table lists.
+/// `B5G6R5Unorm` / `BGR5A1Unorm` Metal formats, and `A2R10G10B10` and
+/// `A2B10G10R10` to `BGR10A2Unorm` / `RGB10A2Unorm`. Those two and the float
+/// family are colour-renderable on the Apple GPU family, as Metal's
+/// pixel-format capability table lists.
 ///
 /// Three `IDirect3D9` answers derive from this one, and D3D9 requires them to
 /// agree. `CheckDeviceFormat(D3DUSAGE_RENDERTARGET)` is the answer itself.
 /// `CheckDeviceType` is refused for a back buffer the device cannot render
 /// into, whatever the present-time conversion says, so the runtime identity
 /// `CheckDeviceType(windowed) == CheckDeviceFormat(RT, bb) &&
-/// CheckDeviceFormatConversion(bb, display)` holds. And a
+/// CheckDeviceFormatConversion(bb, display)` holds. `A2R10G10B10` is outside
+/// it: the format renders and converts, and is no windowed back buffer
+/// ([`is_back_buffer_format`]). And a
 /// `D3DUSAGE_AUTOGENMIPMAP` query answers the success code `D3DOK_NOAUTOGEN`
 /// rather than `D3D_OK` for a format that is no render target, mip generation
 /// being a render operation: the create still succeeds and simply generates
-/// nothing. The conversion query reads its sources from this set too, and
-/// takes `L8` back out of it: it answers identity only.
+/// nothing. The two ten-bit formats answer it as well, since their create
+/// keeps one level ([`uses_noautogen_fallback`]). The conversion query reads
+/// its sources from this set too, and takes `L8` back out of it: it answers
+/// identity only.
 #[must_use]
 pub const fn is_render_target_format(d3d_format: u32) -> bool {
     matches!(
@@ -536,6 +541,8 @@ pub const fn is_render_target_format(d3d_format: u32) -> bool {
             | D3DFMT_R5G6B5
             | D3DFMT_A1R5G5B5
             | D3DFMT_L8
+            | D3DFMT_A2R10G10B10
+            | D3DFMT_A2B10G10R10
             | D3DFMT_G16R16
             | D3DFMT_A16B16G16R16
             | D3DFMT_R16F
@@ -572,10 +579,11 @@ pub fn takes_srgb_write(d3d_format: u32) -> bool {
 /// whose Metal format has an sRGB twin, the 8-bit four-channel
 /// formats, whether or not the query also carries `D3DUSAGE_RENDERTARGET`:
 /// the pass attaches the twin view, and the encode follows the blender. Every
-/// other render-target format (R5G6B5, A1R5G5B5, G16R16, A16B16G16R16 and the
-/// float formats) is written linear under the state, as D3D9 writes it, and
-/// answers no, so the answer and the stored values agree. A format that is no
-/// colour attachment has nothing to encode into and answers no.
+/// other render-target format (R5G6B5, A1R5G5B5, A2R10G10B10, A2B10G10R10,
+/// G16R16, A16B16G16R16 and the float formats) is written linear under the
+/// state, as D3D9 writes it, and answers no, so the answer and the stored
+/// values agree. A format that is no colour attachment has nothing to encode
+/// into and answers no.
 ///
 /// `D3DUSAGE_QUERY_LEGACYBUMPMAP` asks whether the format can be the source
 /// texture of the fixed-function bump-environment operations, which

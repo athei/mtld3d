@@ -25,6 +25,36 @@ fn a2b10g10r10_native_words_pools_mips_and_updates() {
     super::packed10::native_words_pools_mips_and_updates(D3DFMT_A2B10G10R10);
 }
 
+/// A screen-sized render-target texture takes a draw and reads back all ten bits of each lane.
+#[test]
+fn a2b10g10r10_screen_sized_target_draws_and_reads_back() {
+    super::packed10::screen_sized_target_draws_and_reads_back(D3DFMT_A2B10G10R10);
+}
+
+/// Clears, draws, write masks and blending store exact codes, and the target samples back.
+#[test]
+fn a2b10g10r10_target_clear_draw_mask_blend_and_sample() {
+    super::packed10::target_clear_draw_mask_blend_and_sample(D3DFMT_A2B10G10R10);
+}
+
+/// Every cube face is a target of its own, and the cube samples what was drawn.
+#[test]
+fn a2b10g10r10_cube_face_targets() {
+    super::packed10::cube_face_targets(D3DFMT_A2B10G10R10);
+}
+
+/// `CreateRenderTarget` surfaces lock, multisample as the query says, and resolve exactly.
+#[test]
+fn a2b10g10r10_render_target_surfaces() {
+    super::packed10::render_target_surfaces(D3DFMT_A2B10G10R10);
+}
+
+/// `StretchRect` copies one format unchanged and converts between formats by colour.
+#[test]
+fn a2b10g10r10_stretch_rect_targets() {
+    super::packed10::stretch_rect_targets(D3DFMT_A2B10G10R10);
+}
+
 /// Queries agree with creation, with one level and the usage kept for AUTOGEN requests.
 #[test]
 fn a2b10g10r10_queries_and_noautogen() {
