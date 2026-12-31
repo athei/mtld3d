@@ -74,10 +74,17 @@ impl VertexShader<'_> {
         result.map(|air| air.bytes().to_vec())
     }
 
+    /// The MSL twin, with what only AIR does.
     fn msl(&self) -> String {
         match *self {
             Self::Program(program, (provided, planes, kinds)) => {
-                emit_vs_programmable_with(program, provided, planes, kinds).expect("the MSL twin")
+                let twin = emit_vs_programmable_with(program, provided, planes, kinds)
+                    .expect("the MSL twin");
+                if program.major > 1 {
+                    return twin;
+                }
+                let opcodes = program.instructions.iter().map(|inst| inst.opcode);
+                differences::split_logarithms(&twin, opcodes)
             }
             Self::Fixed(key) => emit_vs_ff(key),
         }

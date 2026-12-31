@@ -334,6 +334,11 @@ record. A knob, where one makes sense, is named with its default.
   shaders. `texbeml` of `ps_1_x` is another rule: the AIR shaders scale all
   four lanes without a limit, as D3D9 documents, and the MSL shaders limit the
   luminance and leave the alpha.
+- **`logp` of `vs_1_1` has one result in MSL.** WARP and the reference
+  rasterizer give the exponent in x, the mantissa from 1 to 2 in y, the
+  logarithm in z and 1 in w, and so do the AIR shaders. The MSL shaders give
+  the logarithm in every lane, which is what `vs_2_0` and later do on all of
+  them.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such

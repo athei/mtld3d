@@ -128,6 +128,10 @@ impl Shader {
             Recipe::Pixel { program, .. } if program.parsed.major < 2 => {
                 differences::limit_last_color(&source)
             }
+            Recipe::Vertex { program, .. } if program.parsed.major < 2 => {
+                let opcodes = program.parsed.instructions.iter().map(|inst| inst.opcode);
+                differences::split_logarithms(&source, opcodes)
+            }
             Recipe::FixedPixel { .. } => differences::change_stages(&source),
             _ => source,
         }
