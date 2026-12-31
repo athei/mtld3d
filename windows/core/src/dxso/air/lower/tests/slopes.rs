@@ -3,8 +3,11 @@
 //! D3D9 permits them there and does not say what they are. The project takes
 //! those of the whole quad, as WARP does for a sample. The tests compute them
 //! from the coordinate of all four pixels, and draw the same instruction where
-//! every pixel runs it, a sample with these derivatives by name. The MSL twin
-//! takes them where Metal leaves them undefined, so it is no reference here.
+//! every pixel runs it. The MSL twin takes them where Metal leaves them
+//! undefined, so it is no reference here.
+//!
+//! A sample with gradients can have another level than an implicit one, see
+//! [`with_gradients`], so [`check`] compares only two of a kind.
 
 use super::{
     program::{
@@ -205,23 +208,30 @@ fn shader(start: Program, around: Around, opcode: u32, operand: Src) -> Program 
 /// input that is read outside the block to every pixel, and then a derivative
 /// inside comes out right by chance.
 ///
-/// A sample names the derivatives of the coordinate. A GPU can estimate the
-/// level of one that does not in another way: an Apple M1 changed to the next
-/// level some 0.1 to 0.2 of a level before the middle, and with the
-/// derivatives it did not.
+/// The level of a sample is implicit here, as in code all pixels run.
 fn everywhere(start: Program, opcode: u32, operand: Src) -> Program {
-    if opcode & 0xFFFF != TEXLD {
-        let program = shader(start, |program, body| body(program), opcode, operand);
-        return program.op(MOV, oc(1).all(), &[operand]);
+    let program = shader(start, |program, body| body(program), opcode, operand);
+    quotient(program, opcode, operand).op(MOV, oc(1).all(), &[r(4).read()])
+}
+
+/// The coordinate of an instruction in `r4`, divided if the instruction divides it.
+fn quotient(program: Program, opcode: u32, operand: Src) -> Program {
+    let program = program.op(MOV, r(4).all(), &[operand]);
+    if opcode & PROJECTED == 0 {
+        return program;
     }
-    let mut program = start.op(MOV, r(4).all(), &[operand]);
-    if opcode & PROJECTED != 0 {
-        program = program.op(RCP, r(5).all(), &[r(4).lane(3)]).op(
-            MUL,
-            r(4).all(),
-            &[r(4).read(), r(5).read()],
-        );
-    }
+    program
+        .op(RCP, r(5).all(), &[r(4).lane(3)])
+        .op(MUL, r(4).all(), &[r(4).read(), r(5).read()])
+}
+
+/// As [`everywhere`], for a sample with the derivatives of its coordinate as gradients.
+///
+/// That is what code only some pixels run gets. The implicit level may be up to
+/// about half a level coarser than the one from gradients, since a GPU may take
+/// another length of the slope for it.
+fn with_gradients(start: Program, opcode: u32, operand: Src) -> Program {
+    let program = quotient(start, opcode, operand);
     let sources = [r(4), s(0), r(5), r(6)].map(program::Reg::read);
     program
         .op(DSX, r(5).all(), &[r(4).read()])
@@ -290,7 +300,13 @@ fn draw(name: &str, program: &DxsoProgram, inputs: &Inputs) -> Pixels {
 /// It has the result of `whole`, where all pixels run it, and the expected
 /// one where that is known. Fail unless enough of the pixels share a quad with
 /// one that did not run it.
+///
+/// Both name derivatives or neither does. The assertion finds a mix on a GPU
+/// where the two kinds of level agree too.
 fn check(name: &str, [program, whole]: [&Program; 2], expected: Expected, needs_split: bool) {
+    let [takes_slopes, whole_takes_slopes] =
+        [program, whole].map(|program| gradients(program, targets()) > 0);
+    assert_eq!(takes_slopes, whole_takes_slopes, "{name}: two of a kind");
     let [program, whole] = [program, whole].map(Program::parse);
     let mut split = 0;
     let mut known = 0;
@@ -337,9 +353,18 @@ fn check(name: &str, [program, whole]: [&Program; 2], expected: Expected, needs_
     );
 }
 
+/// The reference for an instruction in code that splits quads.
+fn whole_of_uneven(start: Program, opcode: u32, operand: Src) -> Program {
+    if opcode & 0xFFFF == TEXLD {
+        with_gradients(start, opcode, operand)
+    } else {
+        everywhere(start, opcode, operand)
+    }
+}
+
 /// Check an instruction with each code around it that splits quads.
 fn check_uneven(opcode: u32, operand: Src, expected: Expected) {
-    let whole = everywhere(start(), opcode, operand);
+    let whole = whole_of_uneven(start(), opcode, operand);
     for (name, around) in UNEVEN {
         let program = shader(start(), around, opcode, operand);
         let needs_split = name != "the round behind a break";
@@ -452,7 +477,7 @@ fn the_inputs_of_model_2_have_theirs() {
     ];
     for (name, opcode, operand, expected) in cases {
         let program = shader(start(), around, opcode, operand);
-        let whole = everywhere(start(), opcode, operand);
+        let whole = whole_of_uneven(start(), opcode, operand);
         check(name, [&program, &whole], expected, true);
     }
 }
@@ -477,10 +502,12 @@ fn a_call_in_a_block_takes_the_condition_with_it() {
             .op(MOV, r(3).all(), &[c(1).read()])
             .bare(RET, &[])
     };
-    let whole = everywhere(start(), TEXLD, v(1).read());
+    let whole = with_gradients(start(), TEXLD, v(1).read());
     check("a call", [&program(&VARYING), &whole], SAMPLE, true);
-    let of_all = program(&[c(0).lane(0), c(1).lane(0)]);
+    let of_all = program(&CONSTANTS);
     assert_eq!(gradients(&of_all, targets()), 0, "a call for all pixels");
+    let whole = everywhere(start(), TEXLD, v(1).read());
+    check("a call for all pixels", [&of_all, &whole], SAMPLE, false);
 }
 
 /// A subroutine can leave the loop that calls it, for some pixels only.
@@ -520,7 +547,7 @@ fn a_break_in_a_subroutine_splits_the_loop() {
             .bare(BREAKC | LESS, if is_even { &DEFINED } else { &VARYING })
             .bare(RET, &[])
     };
-    let whole = everywhere(start(), TEXLD, v(1).read());
+    let whole = with_gradients(start(), TEXLD, v(1).read());
     for (calls_before, is_even) in [(false, false), (true, false), (false, true)] {
         let name = format!("a break in a subroutine, {calls_before} {is_even}");
         let program = program(calls_before, is_even);
