@@ -8,6 +8,7 @@
 //! or `PS_ENTRY`. A render pipeline can mix any VS source with any PS source.
 
 #[cfg(test)]
+#[cfg(target_os = "macos")]
 #[macro_use]
 mod test_device;
 

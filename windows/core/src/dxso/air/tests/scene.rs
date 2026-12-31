@@ -13,19 +13,40 @@ use crate::{
     dxso::{
         DeclUsage, Declaration, DxsoProgram, FfPsKey, FfVsKey, MAX_LINKED_INPUTS, RegKind,
         ShaderType, TextureType, VariantFlags, VariantKey, VsSamplerKinds,
+        air::{AirError, Emitter},
         link::{Semantic, passthrough_extras},
     },
     sampler_state::EXPLICIT_LOD_OPEN,
 };
 
+#[cfg(windows)]
+#[path = "scene/direct3d.rs"]
+mod draws;
+#[cfg(target_os = "macos")]
 #[path = "scene/metal.rs"]
 mod draws;
 
+#[cfg(windows)]
+pub use draws::Devices;
 pub use draws::{
-    Vertex, compare_fixed_pixel, compare_pixel, compare_pixel_with, compare_vertex,
-    compare_vertex_shader, coordinates, coordinates_of, draw_pairs, draw_pixel, draw_vertex,
-    floats, showing_pixel_stage,
+    IS_MICROSOFT, compare_pixel, compare_pixel_with, compare_vertex, coordinates, draw_pixel,
+    draw_vertex, drawable_key, drawable_variant,
 };
+#[cfg(target_os = "macos")]
+pub use draws::{
+    Vertex, compare_fixed_pixel, compare_vertex_shader, coordinates_of, draw_pairs, floats,
+    showing_pixel_stage,
+};
+
+/// The number in a lane the devices of a draw do not agree on, or do not show.
+///
+/// It is a NaN no shader makes.
+pub const APART: f32 = f32::from_bits(0x7FC0_DEAD);
+
+/// Whether a lane holds [`APART`].
+pub const fn is_apart(lane: f32) -> bool {
+    lane.to_bits() == APART.to_bits()
+}
 
 /// Rows in front of the first constant, for a relative index below zero.
 const LEAD: usize = 1024;
@@ -60,6 +81,16 @@ pub enum PixelShader<'a> {
 }
 
 impl VertexShader<'_> {
+    fn air(&self, emitter: &mut Emitter) -> Result<Vec<u8>, AirError> {
+        let result = match *self {
+            Self::Program(program, (provided, planes, kinds)) => {
+                emitter.vertex(program, provided, planes, kinds)
+            }
+            Self::Fixed(key) => emitter.fixed_vertex(key),
+        };
+        result.map(|air| air.bytes().to_vec())
+    }
+
     /// The vertex attributes the draw feeds, one bit each.
     ///
     /// They are the elements of the vertex the shader reads by its
@@ -109,6 +140,14 @@ impl VertexShader<'_> {
 }
 
 impl PixelShader<'_> {
+    fn air(&self, emitter: &mut Emitter, variant: VariantKey) -> Result<Vec<u8>, AirError> {
+        let result = match *self {
+            Self::Program(program) => emitter.pixel(program, variant),
+            Self::Fixed(key) => emitter.fixed_pixel(key, variant),
+        };
+        result.map(|air| air.bytes().to_vec())
+    }
+
     /// The varyings the stage reads under a variant.
     pub fn varyings(&self, variant: VariantKey) -> Varyings {
         let mut extras = match *self {
@@ -480,9 +519,11 @@ impl Comparison {
 
 /// Whether two numbers differ by no more than the rounding of a few operations.
 ///
-/// Nothing is close to infinity but itself.
+/// Nothing is close to infinity but itself, and everything to [`APART`].
 pub fn is_close(a: f32, b: f32) -> bool {
     a.to_bits() == b.to_bits()
+        || is_apart(a)
+        || is_apart(b)
         || a.is_finite()
             && b.is_finite()
             && (a - b).abs() <= 1e-5_f32.max(1e-4 * a.abs().max(b.abs()))

@@ -3552,4 +3552,5 @@ fn fmt_float(v: f32) -> String {
 }
 
 #[cfg(test)]
+#[cfg(target_os = "macos")]
 mod tests;

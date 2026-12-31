@@ -23,17 +23,20 @@ use crate::dxso::{
     bound_sampler_type, emit_ps_ff, emit_ps_programmable, emit_vs_ff, emit_vs_programmable_with,
 };
 
-impl VertexShader<'_> {
-    fn air(&self, emitter: &mut Emitter) -> Result<Vec<u8>, AirError> {
-        let result = match *self {
-            Self::Program(program, (provided, planes, kinds)) => {
-                emitter.vertex(program, provided, planes, kinds)
-            }
-            Self::Fixed(key) => emitter.fixed_vertex(key),
-        };
-        result.map(|air| air.bytes().to_vec())
-    }
+/// Whether the devices of Microsoft draw, with their exceptions and their rounding.
+pub const IS_MICROSOFT: bool = false;
 
+/// The part of a variant the device can draw: all of it.
+pub const fn drawable_variant(variant: VariantKey) -> VariantKey {
+    variant
+}
+
+/// The part of the state of a vertex shader the device can draw: all of it.
+pub const fn drawable_key(key: (u16, u8, VsSamplerKinds)) -> (u16, u8, VsSamplerKinds) {
+    key
+}
+
+impl VertexShader<'_> {
     /// The MSL twin, with what only AIR does.
     fn msl(&self) -> String {
         match *self {
@@ -59,14 +62,6 @@ impl VertexShader<'_> {
 }
 
 impl PixelShader<'_> {
-    fn air(&self, emitter: &mut Emitter, variant: VariantKey) -> Result<Vec<u8>, AirError> {
-        let result = match *self {
-            Self::Program(program) => emitter.pixel(program, variant),
-            Self::Fixed(key) => emitter.fixed_pixel(key, variant),
-        };
-        result.map(|air| air.bytes().to_vec())
-    }
-
     /// The MSL twin, with what only AIR does.
     fn msl(&self, variant: VariantKey) -> String {
         match *self {
@@ -156,7 +151,9 @@ impl Inputs {
 
 impl Probe {
     /// Draw the scene of a pixel shader with a stage that shows its inputs.
-    pub fn of(varyings: &Varyings, is_point: bool, inputs: &Inputs) -> Self {
+    pub fn of(program: &DxsoProgram, variant: VariantKey, inputs: &Inputs) -> Self {
+        let is_point = variant.flags.contains(VariantFlags::POINT_SPRITE);
+        let varyings = &PixelShader::Program(program).varyings(variant);
         let special = if is_point { "spot" } else { "face" };
         let names: Vec<_> = varyings.shown().chain([special]).collect();
         let vertex = feeding_vertex_stage(varyings);

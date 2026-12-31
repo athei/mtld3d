@@ -30,7 +30,7 @@ use rustc_hash::FxHashMap;
 use super::{
     super::{
         program::Program,
-        scene::{self, PixelShader, Probe, VertexShader},
+        scene::{self, Probe, VertexShader},
     },
     Call, Failure, Fed, Judgement, Options,
     generator::{self, Profile},
@@ -77,9 +77,13 @@ enum Drawing {
 impl Drawing {
     fn new(profile: Profile, seed: u64) -> Self {
         if profile.is_vertex() {
-            Self::Vertex(generator::vertex(profile, seed))
+            let mut shader = generator::vertex(profile, seed);
+            shader.key = scene::drawable_key(shader.key);
+            Self::Vertex(shader)
         } else {
-            Self::Pixel(generator::pixel(profile, seed))
+            let mut shader = generator::pixel(profile, seed);
+            shader.variant = scene::drawable_variant(shader.variant);
+            Self::Pixel(shader)
         }
     }
 
@@ -143,11 +147,9 @@ impl Probes {
         let variant = shader.variant;
         let flags = variant.flags & (VariantFlags::FLAT_SHADE | VariantFlags::POINT_SPRITE);
         let key = (shader.set, variant.linked_input_mask, flags);
-        self.0.entry(key).or_insert_with(|| {
-            let varyings = PixelShader::Program(program).varyings(variant);
-            let is_point = flags.contains(VariantFlags::POINT_SPRITE);
-            Probe::of(&varyings, is_point, &shader.inputs)
-        })
+        self.0
+            .entry(key)
+            .or_insert_with(|| Probe::of(program, variant, &shader.inputs))
     }
 }
 
@@ -196,8 +198,8 @@ fn describe_smaller(drawing: &Drawing, judgement: &Judgement) -> String {
 /// A shader of a seed with its number, and how it compares.
 ///
 /// A shader can leave almost all pixels open, as with an alpha test of a number
-/// nobody knows. Then the seed has another one, whose number is so much larger
-/// that no other seed has it.
+/// nobody knows, and the devices of Windows do not draw every one. Then the seed
+/// has another one, whose number is so much larger that no other seed has it.
 fn draw(profile: Profile, seed: u64, probes: &mut Probes) -> (u64, Drawing, Judgement) {
     const NEXT: u64 = 1_000_000;
     const MOST: u64 = 8;
@@ -212,7 +214,8 @@ fn draw(profile: Profile, seed: u64, probes: &mut Probes) -> (u64, Drawing, Judg
             let next = number + 1;
             panic!("check(Profile::{profile:?}, {number}..{next}): {error:?}")
         });
-        if !judgement.failures.is_empty() || judgement.says_enough() {
+        let is_judged = judgement.judged > 0 && judgement.says_enough();
+        if is_judged || !judgement.failures.is_empty() {
             return (number, drawing, judgement);
         }
     }

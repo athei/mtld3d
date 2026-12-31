@@ -202,4 +202,5 @@ impl Drop for GuestOwnedPage {
 }
 
 #[cfg(test)]
+#[cfg(target_os = "macos")]
 mod tests;

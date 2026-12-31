@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use super::{
     super::{
         super::program::{
-            CALLNZ, DSX, Dst, ENDREP, GREATER, LABEL, LIT, MOV, P0, Program, REP, RET, SETP, Src,
-            TEXBEM, TEXBEML, TEXLD, TEXLDL, TEXM3X3PAD, TEXM3X3SPEC, a, c, int, label, o, oc, r, s,
-            v,
+            BREAK, CALLNZ, DSX, Dst, ENDREP, GREATER, LABEL, LIT, MOV, P0, Program, REP, RET, SETP,
+            Src, TEXBEM, TEXBEML, TEXLD, TEXLDL, TEXM3X3PAD, TEXM3X3SPEC, a, c, int, label, o, oc,
+            r, s, v,
         },
         Options,
         arithmetic::compute,
@@ -149,4 +149,29 @@ fn an_exception_leaves_out_the_shaders_it_is_about() {
 
     let relative = Program::vertex(3).op(MOV, o(0).all(), &[v(0).counted()]);
     assert_eq!(not_drawn(&relative, &inputs), Some("relative-input"));
+}
+
+#[test]
+fn an_exception_leaves_out_what_the_devices_crash_over() {
+    let inputs = Inputs::new(1);
+    let left = |behind: Program| {
+        let start = Program::pixel(3)
+            .bare(REP, &[int(0).read()])
+            .bare(BREAK, &[]);
+        start.append(&behind).bare(ENDREP, &[])
+    };
+    let write = |program: Program| program.op(MOV, oc(0).all(), &[c(0).read()]);
+    let nothing = left(Program::pixel(3));
+    assert_eq!(not_drawn(&nothing, &inputs), None);
+    let something = left(write(Program::pixel(3)));
+    assert_eq!(not_drawn(&something, &inputs), Some("code-behind-a-break"));
+
+    let choose = |program: Program| program.op_if(P0.read(), MOV, oc(0).all(), &[c(0).read()]);
+    let written = Program::pixel(3).op(SETP | GREATER, P0.all(), &[c(0).read(), c(1).read()]);
+    assert_eq!(not_drawn(&choose(written), &inputs), None);
+    let unwritten = choose(Program::pixel(3));
+    assert_eq!(
+        not_drawn(&unwritten, &inputs),
+        Some("predicate-nothing-writes")
+    );
 }

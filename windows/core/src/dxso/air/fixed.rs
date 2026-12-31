@@ -18,4 +18,5 @@ pub use pixel::lower as pixel;
 pub use vertex::lower as vertex;
 
 #[cfg(test)]
+#[cfg(target_os = "macos")]
 mod tests;

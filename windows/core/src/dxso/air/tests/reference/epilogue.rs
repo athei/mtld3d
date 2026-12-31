@@ -5,7 +5,7 @@
 //! [`Placed`] too.
 
 use super::{
-    super::scene::Inputs,
+    super::scene::{IS_MICROSOFT, Inputs},
     interpreter::Registers,
     number::{Number, Row, Truth, ZERO_ROW, dot, each, row},
 };
@@ -210,10 +210,12 @@ impl<'a> Outputs<'a> {
     ///
     /// D3D9 has a white first colour and black for the rest; the size of a
     /// point comes from the render state, and without fog the factor is one.
+    /// The devices of Microsoft have nothing there, see `unwritten-lanes`.
     fn preset(usage: DeclUsage, index: u16, inputs: &Inputs) -> Number {
         match (usage, index) {
-            (DeclUsage::Color | DeclUsage::Fog, 0) => Number::ONE,
             (DeclUsage::PSize, 0) => inputs.point[0].into(),
+            _ if IS_MICROSOFT => Number::UNKNOWN,
+            (DeclUsage::Color | DeclUsage::Fog, 0) => Number::ONE,
             _ => Number::ZERO,
         }
     }

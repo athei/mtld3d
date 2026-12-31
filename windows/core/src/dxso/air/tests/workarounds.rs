@@ -26,6 +26,7 @@ use super::{
 };
 use crate::dxso::{DeclUsage, TextureType, VariantFlags};
 
+#[cfg(target_os = "macos")]
 mod faults;
 
 /// Four lanes of a register.

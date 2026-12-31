@@ -2089,4 +2089,5 @@ impl FunctionBuilder {
 }
 
 #[cfg(test)]
+#[cfg(target_os = "macos")]
 mod tests;

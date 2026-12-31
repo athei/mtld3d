@@ -371,4 +371,5 @@ fn valid_range(address: u64, length: u64, alignment: usize) -> bool {
 }
 
 #[cfg(test)]
+#[cfg(target_os = "macos")]
 mod tests;

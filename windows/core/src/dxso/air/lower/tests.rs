@@ -17,6 +17,7 @@ use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};
 
 mod flow;
 mod forms;
+#[cfg(target_os = "macos")]
 mod linkage;
 mod nesting;
 mod opcodes;

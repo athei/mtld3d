@@ -5,9 +5,9 @@
 
 use super::{
     super::*,
-    fixed_pixel_arguments, fixed_varyings,
     image::{CLEAR, Image, VERTEX_BYTES, bytes},
     metal::{self, Bound, Draw, Source, Targets},
+    modules::{self, fixed_pixel_arguments, fixed_varyings},
 };
 use crate::dxso::{DeclUsage, link::Semantic};
 
@@ -795,7 +795,7 @@ pub fn shade(pixel: &[u8], size: usize, buffers: Vec<Bound>) -> Vec<[f32; MAX_RE
         points: false,
         tile: None,
     };
-    draw(&super::vertex(&mut Emitter::new()), pixel, 1, &call)
+    draw(&modules::vertex(&mut Emitter::new()), pixel, 1, &call)
 }
 
 /// Compute `cases` in as few draws as they fit in and compare the first pixel.
@@ -1130,7 +1130,7 @@ fn a_flat_varying_comes_from_the_first_vertex() {
     let mut emitter = Emitter::new();
     let b = emitter.begin(Stage::Vertex);
     let position = b.argument(Argument::Attribute(0));
-    super::fixed_vertex_outputs(b, position);
+    modules::fixed_vertex_outputs(b, position);
     for semantic in [weight, normal] {
         b.output(Output::Varying(semantic), position);
     }

@@ -22,8 +22,8 @@ use textures::{Reading, Slot};
 use super::{
     image::{CLEAR, Image},
     scene::{
-        COLORS, COLUMNS, Inputs, PIXEL_SIZE, POINT_FIELD, POINTS, PixelShader, Pixels, Probe,
-        VertexShader, image, varying_name,
+        APART, COLORS, COLUMNS, IS_MICROSOFT, Inputs, PIXEL_SIZE, POINT_FIELD, POINTS, Pixels,
+        Probe, VertexShader, image, is_apart, varying_name,
     },
 };
 use crate::dxso::{
@@ -31,16 +31,20 @@ use crate::dxso::{
     VsSamplerKinds, bound_sampler_type, link::Semantic,
 };
 
+#[cfg(windows)]
+mod acceptance;
 mod arithmetic;
 mod differences;
 mod epilogue;
-mod exceptions;
+pub mod exceptions;
+#[cfg(target_os = "macos")]
 mod fixed;
 mod generator;
 mod interpreter;
 mod listing;
 mod number;
 mod random;
+mod semantics;
 mod shrink;
 mod textures;
 
@@ -85,6 +89,15 @@ pub struct Judgement {
 
 impl Judgement {
     fn number(&mut self, place: impl FnOnce() -> Place, expected: Number, result: f32) {
+        if is_apart(result) {
+            return;
+        }
+        let expected = if IS_MICROSOFT {
+            // Only WARP is held against the bound, and the other device may be this far off.
+            expected.widened(2e-4 * expected.value.abs().max(0.01))
+        } else {
+            expected
+        };
         if !expected.allows(result) {
             let Number { value, error } = expected;
             self.fail(
@@ -116,7 +129,7 @@ impl Judgement {
     fn left_alone(&mut self, place: &impl Fn() -> Place, result: [f32; 4]) {
         if is_clear(result) {
             self.judged += 1;
-        } else {
+        } else if !result.into_iter().any(is_apart) {
             self.fail(
                 coverage(place()),
                 &format!("{result:?} in a pixel to leave alone"),
@@ -146,6 +159,9 @@ impl Judgement {
         assert!(self.failures.is_empty(), "{name}: {:#?}", self.texts());
         let Self { judged, open, .. } = self;
         assert!(self.says_enough(), "{name}: {judged} judged, {open} open");
+        if *judged == 0 {
+            println!("NOT JUDGED: {name}");
+        }
     }
 }
 
@@ -157,10 +173,15 @@ fn coverage(Place { output, spot }: Place) -> Place {
 
 impl Call<'_> {
     const fn rules(&self) -> Rules {
+        let exceptions = if IS_MICROSOFT {
+            Options::EXCEPTIONS
+        } else {
+            Options::empty()
+        };
         Rules {
             major: self.program.major,
             minor: self.program.minor,
-            options: self.options,
+            options: self.options.union(exceptions),
         }
     }
 
@@ -184,9 +205,7 @@ impl Call<'_> {
 
     /// Judge the pixels of a shader under a variant.
     pub fn judge_pixels(&self, variant: VariantKey, pixels: &Pixels) -> Judgement {
-        let varyings = PixelShader::Program(self.program).varyings(variant);
-        let is_point = variant.flags.contains(VariantFlags::POINT_SPRITE);
-        let probe = Probe::of(&varyings, is_point, self.inputs);
+        let probe = Probe::of(self.program, variant, self.inputs);
         self.judge_fed_pixels(variant, &Fed::Triangle(&probe), pixels)
     }
 
@@ -343,6 +362,12 @@ impl Call<'_> {
             let face = fed.get("face", at).unwrap_or([Number::UNKNOWN; 4]);
             registers.insert((RegKind::MiscType, 1), face);
         }
+        if IS_MICROSOFT {
+            // What no instruction writes is undefined, see `unwritten-lanes`.
+            for index in 0..4 {
+                registers.insert((RegKind::ColorOut, index), [Number::UNKNOWN; 4]);
+            }
+        }
         Thread::new(registers)
     }
 
@@ -393,18 +418,9 @@ impl Call<'_> {
         (provided, planes, kinds): (u16, u8, VsSamplerKinds),
         pixels: &Pixels,
     ) -> Judgement {
-        let shader = Shader::new(self.program);
         let varyings = VertexShader::Program(self.program, (provided, planes, kinds)).varyings();
         let names: Vec<_> = varyings.shown().collect();
-        let slots = |slot| vertex_slot(slot, kinds, self.inputs);
-        let vertices: Vec<_> = (0..POINTS)
-            .map(|vertex| {
-                let mut thread = [self.vertex_thread(provided, vertex)];
-                self.run(&shader, &slots, &mut thread);
-                let [thread] = thread;
-                self.returned(planes, &thread, &names)
-            })
-            .collect();
+        let vertices = self.vertices((provided, planes, kinds));
         let mut judgement = Judgement::default();
         for (at, owner) in owners(&vertices).into_iter().enumerate() {
             let place = |output: &str, vertex: &str| Place {
@@ -429,6 +445,21 @@ impl Call<'_> {
             }
         }
         judgement
+    }
+
+    /// What the interpreter says about every vertex.
+    fn vertices(&self, (provided, planes, kinds): (u16, u8, VsSamplerKinds)) -> Vec<Vertex> {
+        let shader = Shader::new(self.program);
+        let varyings = VertexShader::Program(self.program, (provided, planes, kinds)).varyings();
+        let names: Vec<_> = varyings.shown().collect();
+        let slots = |slot| vertex_slot(slot, kinds, self.inputs);
+        (0..POINTS)
+            .map(|vertex| {
+                let mut thread = [self.vertex_thread(provided, vertex)];
+                self.run(&shader, &slots, &mut thread);
+                self.returned(planes, &thread[0], &names)
+            })
+            .collect()
     }
 
     fn vertex_thread(&self, provided: u16, vertex: usize) -> Thread {
@@ -532,7 +563,7 @@ fn is_clear(pixel: [f32; 4]) -> bool {
 }
 
 /// The usage of a semantic by the name of its varying.
-fn usage(name: &str) -> DeclUsage {
+pub fn usage(name: &str) -> DeclUsage {
     let usages = [
         DeclUsage::Position,
         DeclUsage::BlendWeight,
@@ -691,6 +722,36 @@ fn owners(vertices: &[Vertex]) -> Vec<Owner> {
     owners
 }
 
+/// The pixels of a scene of points that shows a row per vertex and varying.
+///
+/// The interpreter places the points. A pixel it leaves open has [`APART`],
+/// as has the depth.
+pub fn points(
+    program: &DxsoProgram,
+    key: (u16, u8, VsSamplerKinds),
+    inputs: &Inputs,
+    shown: &dyn Fn(usize, usize) -> [f32; 4],
+) -> Pixels {
+    let call = Call {
+        program,
+        inputs,
+        options: Options::empty(),
+    };
+    let owners = owners(&call.vertices(key));
+    let target = |target: usize| {
+        let owners = owners.iter().enumerate();
+        let pixels = owners.map(|(at, owner)| match *owner {
+            Owner::Nothing => [CLEAR; 4],
+            Owner::Open => [APART; 4],
+            Owner::Vertex(vertex) => shown(vertex, at % POINT_FIELD % COLUMNS * COLORS + target),
+        });
+        pixels.collect()
+    };
+    let mut pixels: Pixels = (0..COLORS).map(target).collect();
+    pixels.push(vec![[APART; 4]; POINT_FIELD * POINT_FIELD]);
+    pixels
+}
+
 /// The pixels a point covers, certainly or perhaps; `None` where nothing is known.
 fn covered(placed: &Placed) -> Option<Vec<(usize, usize, bool)>> {
     let [x, y, _, w] = placed.position;
@@ -800,3 +861,6 @@ pub fn fed_by(
     };
     call.first_vertex(key)
 }
+
+#[cfg(test)]
+mod tests;

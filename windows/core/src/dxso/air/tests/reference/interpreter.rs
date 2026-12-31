@@ -475,6 +475,11 @@ impl<'a> Machine<'a> {
         if let Some(defined) = self.shader.float.get(&index) {
             return *defined;
         }
+        let is_open = self.rules.options.contains(Options::EXCEPTIONS);
+        if is_open && !(0..FILES[0]).contains(&index) {
+            // See `constant-outside-the-file`.
+            return [Number::UNKNOWN; 4];
+        }
         let is_limited = !self.shader.float.is_empty();
         let limited = index.clamp(0, self.shader.file - 1);
         (self.constants.float)(if is_limited { limited } else { index })

@@ -298,4 +298,5 @@ impl LeaseCells {
 }
 
 #[cfg(test)]
+#[cfg(target_os = "macos")]
 mod tests;

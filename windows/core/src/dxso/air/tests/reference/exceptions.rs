@@ -57,7 +57,7 @@ impl Exception {
 }
 
 /// Every exception: first those of both devices, then those of one.
-pub const TABLE: [Exception; 27] = [
+pub const TABLE: [Exception; 32] = [
     Exception::new(
         "reflection-without-length",
         Reach::Instruction(|instruction, _| {
@@ -81,6 +81,13 @@ pub const TABLE: [Exception; 27] = [
         Reach::Nothing,
         "A lane of a colour or of a varying the shader does not write is undefined. The devices \
          keep what the target had, the project writes zero. The outputs start open there.",
+    ),
+    Exception::new(
+        "constant-outside-the-file",
+        Reach::Nothing,
+        "The value of a constant a relative index finds outside the file is undefined. Both \
+         devices give zero, the project the row of its buffer or the last one of the file. The \
+         interpreter leaves it open there.",
     ),
     Exception::new(
         "alpha-of-a-disabled-stage",
@@ -116,6 +123,17 @@ pub const TABLE: [Exception; 27] = [
         "relative-input",
         Reach::Shader(has_relative_input),
         "`vs_3_0` may read `v[aL]`. WARP refuses the shader or crashes.",
+    ),
+    Exception::new(
+        "code-behind-a-break",
+        Reach::Shader(has_code_behind_a_break),
+        "Code in the same block behind `break` never runs. WARP crashes over it.",
+    ),
+    Exception::new(
+        "predicate-nothing-writes",
+        Reach::Shader(reads_an_unwritten_predicate),
+        "The predicate has no value before `setp`, the project reads false. WARP crashes over a \
+         shader without a `setp`.",
     ),
     Exception::new(
         "luminance-in-model-1",
@@ -217,6 +235,18 @@ pub const TABLE: [Exception; 27] = [
         "The devices differ about a bump stage without a stage behind it.",
     ),
     Exception::new(
+        "color-of-a-covered-place",
+        Reach::Nothing,
+        "With several samples a pixel shader takes a colour at a covered place from ps_2_0 on. \
+         WARP takes the colours of ps_2_x at the centre, as both devices do for ps_1_x.",
+    ),
+    Exception::new(
+        "fixed-function-color-of-a-covered-place",
+        Reach::Nothing,
+        "WARP takes the colours of a fixed-function pixel at the centre, also outside of 0 to 1. \
+         The reference rasterizer limits them.",
+    ),
+    Exception::new(
         "negative-color-plus-specular",
         Reach::Nothing,
         "The devices differ about a signed texel below zero ahead of the specular sum.",
@@ -293,6 +323,29 @@ fn calls_a_slope_by_predicate(program: &DxsoProgram, _: &Inputs) -> bool {
     let mut bodies = program.subroutines.values().flatten();
     instructions(program).any(is_call)
         && bodies.any(|instruction| matches!(instruction.opcode, Opcode::Dsx | Opcode::Dsy))
+}
+
+fn has_code_behind_a_break(program: &DxsoProgram, _: &Inputs) -> bool {
+    let ends = |instruction: &Instruction| {
+        matches!(
+            instruction.opcode,
+            Opcode::Else | Opcode::EndIf | Opcode::EndLoop | Opcode::EndRep
+        )
+    };
+    let mut bodies = std::iter::once(&program.instructions).chain(program.subroutines.values());
+    bodies.any(|body| {
+        let mut pairs = body.iter().zip(body.iter().skip(1));
+        pairs.any(|(first, next)| first.opcode == Opcode::Break && !ends(next))
+    })
+}
+
+fn reads_an_unwritten_predicate(program: &DxsoProgram, _: &Inputs) -> bool {
+    let is_predicate = |operand: &SrcOperand| operand.reg.kind == RegKind::Predicate;
+    let reads = |instruction: &Instruction| {
+        instruction.predicate.is_some() || instruction.srcs.iter().any(is_predicate)
+    };
+    instructions(program).any(reads)
+        && !instructions(program).any(|instruction| instruction.opcode == Opcode::SetP)
 }
 
 fn has_relative_input(program: &DxsoProgram, _: &Inputs) -> bool {
