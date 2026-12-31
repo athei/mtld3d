@@ -137,17 +137,18 @@ fn a_shader_costs_what_its_length_says() {
 /// The limit is two and a half times what the MSL takes. Both take turns, and
 /// the shortest time of each counts. A busy machine can stretch every one of a
 /// few turns, so there are more until AIR is within the limit, which a pass
-/// that is too slow never is. A pass that walks the function for every
-/// instruction takes over three seconds a turn, and twenty of those still end
-/// before the test runner stops the test and drops the times. `repeats` makes
-/// both take about as long: a shorter one would fit between two interruptions
-/// where the other never does.
+/// that is too slow never is. No turn starts after a minute, however few there
+/// were: the test runner stops the test after three and drops the times.
+/// `repeats` makes both take about as long: a shorter one would fit between two
+/// interruptions where the other never does.
 fn times_beyond_limit(repeats: usize, program: &DxsoProgram) -> Option<[Duration; 2]> {
     const FEWEST: usize = 5;
     const MOST: usize = 20;
+    const LONGEST: Duration = Duration::from_secs(60);
     let variant = VariantKey::default();
     let mut emitter = Emitter::new();
     let mut shortest = [Duration::MAX; 2];
+    let first = Instant::now();
     for turn in 1..=MOST {
         let start = Instant::now();
         assert!(emitter.pixel(program, variant).is_ok());
@@ -157,8 +158,12 @@ fn times_beyond_limit(repeats: usize, program: &DxsoProgram) -> Option<[Duration
         }
         let times = [middle - start, middle.elapsed()];
         shortest = [0, 1].map(|at| shortest[at].min(times[at]));
-        if turn >= FEWEST && shortest[0] * 2 < shortest[1] * 5 {
+        let is_last = first.elapsed() >= LONGEST;
+        if (turn >= FEWEST || is_last) && shortest[0] * 2 < shortest[1] * 5 {
             return None;
+        }
+        if is_last {
+            break;
         }
     }
     Some(shortest)
