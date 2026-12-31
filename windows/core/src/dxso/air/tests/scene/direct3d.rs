@@ -17,6 +17,7 @@ use std::{
 
 pub use device::Draw;
 use device::{Answer, Device, REFUSED};
+use mtld3d_types::{D3DRS_ALPHAFUNC, D3DRS_ALPHAREF, D3DRS_ALPHATESTENABLE};
 use shaders::{
     Measured, Placed, VERTEX_FLOATS, declared_as_bound, feeding, measuring, placed, showing,
 };
@@ -27,6 +28,7 @@ use super::{
         reference::{
             self,
             exceptions::{crashes_warp, misleads_warp, of_shader},
+            fixed::calls::Call,
         },
     },
     APART, COLORS, Comparison, Inputs, PIXEL_SIZE, PixelShader, Pixels, Probe, SLOTS, VertexShader,
@@ -57,9 +59,18 @@ const OUTSIDE: &str = "a state D3D9 has outside the shader";
 /// The targets of a draw, a list of pixels each.
 type Targets = Vec<Vec<[f32; 4]>>;
 
+/// The nearest value of eight bits to a number from zero to one.
+pub fn eight_bits(lane: f32) -> u8 {
+    let levels = (lane.clamp(0.0, 1.0) * 255.0).round();
+    (0..=u8::MAX)
+        .find(|&level| f32::from(level).total_cmp(&levels).is_eq())
+        .unwrap_or(0)
+}
+
 /// The part of a variant the devices can draw.
 pub fn drawable_variant(variant: VariantKey) -> VariantKey {
     VariantKey {
+        alpha_func: variant.alpha_func,
         cube_sampler_mask: variant.cube_sampler_mask,
         volume_sampler_mask: variant.volume_sampler_mask,
         linked_input_mask: variant.linked_input_mask,
@@ -168,6 +179,11 @@ fn pixels_of(
     // colour of the shader has one.
     let targets = (0..COLORS).filter(|index| program.color_out_mask() >> index != 0);
     let targets = targets.fold(1, |all, index| all | 1 << index);
+    let alpha_test = [
+        Call::Render(D3DRS_ALPHATESTENABLE, (variant.alpha_func != 0).into()),
+        Call::Render(D3DRS_ALPHAFUNC, variant.alpha_func.max(1).into()),
+        Call::Render(D3DRS_ALPHAREF, eight_bits(inputs.alpha_reference).into()),
+    ];
     let draw = Draw {
         vertex: Some(&feed.shader),
         pixel: Some(&shader),
@@ -179,7 +195,7 @@ fn pixels_of(
         targets,
         images,
         inputs,
-        calls: &[],
+        calls: &[&alpha_test],
         has_depth: false,
     };
     // Refusals of shaders whose state is not drawn count too.

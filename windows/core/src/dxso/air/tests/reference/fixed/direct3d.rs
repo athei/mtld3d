@@ -21,7 +21,7 @@ use super::{
         super::{
             image::{Image, VERTEX_BYTES, number},
             program::{MOV, Program, Reg, a, c, oc, od, ot, raster, v},
-            scene::{APART, COLORS, Devices, Draw, Inputs, PIXEL_SIZE, is_apart},
+            scene::{APART, COLORS, Devices, Draw, Inputs, PIXEL_SIZE, eight_bits, is_apart},
         },
         Judgement, is_clear,
         number::{Number, Truth},
@@ -274,12 +274,7 @@ pub fn drawable_vertex(mut state: vertex::State, layout: &Layout) -> vertex::Sta
 /// has room for a few matrices only.
 fn drawable(vertex: &Vertex) -> (Vertex, [u32; 2]) {
     let packed = vertex.colors.map(|[red, green, blue, alpha]| {
-        let place = |lane: f32, shift: u32| {
-            let levels = (lane.clamp(0.0, 1.0) * 255.0).round();
-            (0..=255_u8)
-                .find(|&level| f32::from(level).total_cmp(&levels).is_eq())
-                .map_or(0, |level| u32::from(level) << shift)
-        };
+        let place = |lane: f32, shift: u32| u32::from(eight_bits(lane)) << shift;
         place(alpha, 24) | place(red, 16) | place(green, 8) | place(blue, 0)
     });
     let colors = packed.map(|color| {

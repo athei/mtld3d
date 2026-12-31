@@ -27,7 +27,7 @@ mod draws;
 mod draws;
 
 #[cfg(windows)]
-pub use draws::{Devices, Draw};
+pub use draws::{Devices, Draw, eight_bits};
 pub use draws::{
     IS_MICROSOFT, compare_pixel, compare_pixel_with, compare_vertex, coordinates, draw_pixel,
     draw_vertex, drawable_key, drawable_variant, refused,
@@ -320,6 +320,7 @@ pub struct Inputs {
     constants: Vec<[f32; 4]>,
     pub ints: [[i32; 4]; SLOTS],
     pub bools: u32,
+    /// What the alpha test compares with, a value of eight bits as in D3D9.
     pub alpha_reference: f32,
     /// The fog colour, then start, end, density and depth bias.
     pub fog: [[f32; 4]; 2],
@@ -362,7 +363,7 @@ impl Inputs {
                 std::array::from_fn(|_| i32::from(random.next() % 16) - 8)
             }),
             bools: random.next().into(),
-            alpha_reference: random.between(0.2, 0.8),
+            alpha_reference: (random.between(0.2, 0.8) * 255.0).round() / 255.0,
             fog: [random.row(), [0.2, 1.2, 0.7, 0.05]],
             lod_bias: std::array::from_fn(|_| {
                 let scale = [0.5, 1.0, 2.0, 4.0][usize::from(random.next() % 4)];
