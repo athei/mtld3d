@@ -420,6 +420,11 @@ fn a_pretransformed_depth_is_limited_where_the_draw_asks() {
     for (clamp, depth) in [(1.0, 1.0), (0.0, 1.5)] {
         inputs.fixup[2] = clamp;
         let name = format!("clamp {clamp}");
+        if depth > 1.0 && !scene::limits_depth() {
+            // The device clips the point, which shows that the stage kept its depth.
+            assert_eq!(Vertex::of(&key, &inputs).size, 0, "{name}");
+            continue;
+        }
         let vertex = vertex(&name, &key, &inputs);
         assert_close(&name, vertex.get("position"), [depth, 1.0, 0.0, 0.0]);
     }

@@ -879,7 +879,9 @@ jobs:
       # The FF vertex shader clamps an XYZRHW draw's z when the depth test is
       # inactive (`pos_fixup.z`, windows/core/src/dxso/ff.rs) because the
       # paravirtual device ignores the encoder's `MTLDepthClipMode::Clamp`
-      # and clips anyway under the validation layer the test legs run. A
+      # and clips anyway under the validation layer the test legs run. The
+      # unit tests of the AIR emitter draw with it, find the fault themselves
+      # (`limits_depth`) and then expect the clipped points to be missing. A
       # full-target triangle at NDC z -0.5 and at 1.5
       # (w 2) is drawn red over black, into a colour-only target and into one
       # with a depth attachment whose test always passes and writes nothing,

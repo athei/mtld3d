@@ -19,7 +19,7 @@ use crate::dxso::{
     air::{
         Intrinsic, Ty,
         ssa::Op,
-        tests::{disassembly::Module, image::CLEAR},
+        tests::{disassembly::Module, image::CLEAR, scene::PIXEL_SIZE},
     },
 };
 
@@ -1019,6 +1019,9 @@ fn texkill_ends_only_the_pixels_that_reach_it() {
 ///
 /// The coordinates are copies in registers. An input itself has the
 /// derivatives of the whole quad, which the twin does not take.
+///
+/// Metal defines no slope where only some pixels of a quad run the instruction,
+/// so in the shaders D3D9 refuses for that, only the other quads count.
 #[test]
 fn samples_in_a_branch_give_what_the_twin_samples() {
     let mut inputs = inputs();
@@ -1062,12 +1065,46 @@ fn samples_in_a_branch_give_what_the_twin_samples() {
                     .bare(ENDREP, &[]);
                 let name = format!("{name}, {sample}, slope {has_slope}, texkill {kills}");
                 refused(refusal, || {
-                    let comparison = draw(&name, &program, &inputs);
+                    let mut comparison = draw(&name, &program, &inputs);
+                    if refusal.is_some() {
+                        let whole = leave_out_split_quads(&mut comparison, |v0| v0[0] < 0.0);
+                        assert!(whole > 32, "{name}: {whole} whole quads");
+                    }
                     assert_agreement(&comparison, &name);
                 });
             }
         }
     }
+}
+
+/// Mark the quads whose pixels take both sides of a condition on `v0`, and count the others.
+///
+/// The triangles meet in the quads of one diagonal. A pixel there can have a
+/// neighbour outside its triangle, whose side the draw does not show.
+fn leave_out_split_quads(
+    comparison: &mut scene::Comparison,
+    condition: impl Fn([f32; 4]) -> bool,
+) -> usize {
+    let scene::Comparison { air, msl } = comparison;
+    let mut whole = 0;
+    for corner in (0..PIXEL_SIZE * PIXEL_SIZE)
+        .filter(|at| [at % PIXEL_SIZE, at / PIXEL_SIZE].map(|lane| lane % 2) == [0; 2])
+    {
+        let places = [0, 1, PIXEL_SIZE, PIXEL_SIZE + 1].map(|step| corner + step);
+        // The value of the clear, which a killed pixel keeps, is on the side that kills.
+        let sides = places.map(|at| condition(msl[1][at]));
+        let is_shared = corner % PIXEL_SIZE + corner / PIXEL_SIZE == PIXEL_SIZE - 2;
+        if !is_shared && sides.iter().all(|side| *side == sides[0]) {
+            whole += 1;
+            continue;
+        }
+        for target in air.iter_mut().chain(&mut *msl) {
+            for at in places {
+                target[at] = [scene::APART; 4];
+            }
+        }
+    }
+    whole
 }
 
 /// A vertex shader's outputs and `a0`, written on one side and in a loop.

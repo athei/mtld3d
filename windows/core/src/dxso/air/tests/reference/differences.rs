@@ -1,12 +1,13 @@
 //! Where the emitted shaders are known to differ from D3D9.
 //!
-//! An entry holds as long as the difference is there. It fails once the
-//! emitter follows D3D9, and says what to remove then.
+//! An entry holds as long as the emitter differs. It fails once the emitter
+//! follows D3D9, and says what to remove then.
 //!
 //! The last test is of an opcode the sources of D3D9 disagree on.
 
 use super::{
     super::{
+        disassembly::Module,
         program::{BIASED, ENDIF, IFC, LESS, MOV, NRM, PROJECTED, Program, TEXLD, c, oc, r, s, v},
         scene::{self, Inputs},
     },
@@ -35,8 +36,10 @@ fn judge(name: &str, program: &Program, variant: VariantKey, options: Options) -
 
 /// D3D9 permits a sample of an input in any branch, so its level is the same there.
 ///
-/// The emitter keeps to that for a 2D texture without a bias. The option of
-/// the interpreter names the others, each of which has a case here.
+/// The emitter keeps to that for a 2D texture without a bias. The interpreter
+/// leaves the others open, each of which has a case here. Their level is
+/// Metal's, which does not define it: it can come out right, as that of the
+/// cube does on an Apple M1, so the stage tells whether it was asked for.
 #[test]
 fn every_sample_of_an_input_has_its_level_in_a_branch() {
     let biased = VariantKey {
@@ -74,12 +77,18 @@ fn every_sample_of_an_input_has_its_level_in_a_branch() {
             .op(opcode, r(0).all(), &[v(1).swizzle(swizzle), s(0).read()])
             .bare(ENDIF, &[])
             .op(MOV, oc(0).all(), &[r(0).read()]);
-        let left = judge(name, &program, variant, Options::empty());
-        assert!(left.failures.is_empty(), "{name}: {:?}", left.texts());
-        let judgement = judge(name, &program, variant, Options::EVERY_LEVEL);
+        let judgement = judge(name, &program, variant, Options::empty());
+        let texts = judgement.texts();
+        assert!(texts.is_empty(), "{name}: {texts:?}");
+        let mut emitter = Emitter::new();
+        let stage = emitter.pixel(&program.parse(), variant).expect("AIR");
+        let body = Module::new(stage.bytes()).body();
+        let has_slopes = body
+            .iter()
+            .any(|line| line.contains("air.dfd") || line.contains("_grad"));
         assert!(
-            !judgement.failures.is_empty(),
-            "{name} in a branch follows D3D9 now, so judge it without the option"
+            !has_slopes,
+            "{name} in a branch has the slopes of the quad now, so the interpreter can judge it"
         );
     }
 }

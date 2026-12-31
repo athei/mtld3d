@@ -50,6 +50,13 @@ mod shaders;
 /// Whether the devices of Microsoft draw, with their exceptions and their rounding.
 pub const IS_MICROSOFT: bool = true;
 
+/// Whether a point with a depth outside the viewport is drawn.
+///
+/// No device draws the points here: the interpreter places them, and shows each.
+pub const fn limits_depth() -> bool {
+    true
+}
+
 /// Pixels of a target, and vertices of a draw of points, each of which has one.
 const PLACES: usize = PIXEL_SIZE * PIXEL_SIZE;
 

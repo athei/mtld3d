@@ -36,19 +36,13 @@ bitflags::bitflags! {
     pub struct Options: u8 {
         /// Zero times infinity is zero, as on D3D9 hardware.
         const KEEPS_ZERO = 1 << 0;
-        /// Every sample of an input has its level in a branch the neighbours skip.
-        ///
-        /// D3D9 permits it. The emitter leaves the level of a cube, of a
-        /// volume, with a bias or with a divisor other than the last lane to
-        /// Metal, which does not define it there.
-        const EVERY_LEVEL = 1 << 1;
         /// `nrm` multiplies the last lane by the largest number where the length is zero.
         ///
         /// So says the reference of D3D9. Drivers may keep the lane instead,
         /// which is what the interpreter expects without this.
-        const LARGEST_LENGTH = 1 << 2;
+        const LARGEST_LENGTH = 1 << 1;
         /// What `exceptions` names is open, for draws of the devices of Microsoft.
-        const EXCEPTIONS = 1 << 3;
+        const EXCEPTIONS = 1 << 2;
     }
 }
 
