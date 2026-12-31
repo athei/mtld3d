@@ -366,6 +366,12 @@ record. A knob, where one makes sense, is named with its default.
   rasterizer give the alpha of the specular material source, limited to 0 to
   1, whatever light there is, and so do the AIR shaders. The MSL shaders
   multiply it with the highlight and the alpha of the light's specular colour.
+- **A sphere map has three components in MSL.** WARP and the reference
+  rasterizer transform the coordinate of `D3DTSS_TCI_SPHEREMAP` as a set of two
+  components, `(x, y, 1, 0)`, and a projected one without a matrix is divided
+  by `y`; the AIR shaders do the same. The MSL shaders transform
+  `(x, y, 0, 1)`. Without a texture transform there is no difference, which is
+  what `test_generated_texcoords` draws.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such

@@ -94,6 +94,54 @@ fn each_generated_coordinate_comes_from_eye_space() {
     }
 }
 
+/// A sphere map gives a set of two lanes, so the third row of the matrix moves it.
+///
+/// Element `ij` of the matrix, counted from one, is `10 i + j`.
+/// The twin transforms a set of three lanes, whose fourth row moves it.
+#[test]
+fn a_sphere_map_is_transformed_as_two_lanes() {
+    let mut inputs = vertex_at([3.0, 0.0, 4.0]);
+    inputs.set_attribute(NORMAL, [0.0, 0.0, -1.0, 0.0]);
+    let [s, t] = [0.6 / (2.0 * 3.6_f32.sqrt()) + 0.5, 0.5];
+    let matrix = [
+        [11.0, 12.0, 13.0, 14.0],
+        [21.0, 22.0, 23.0, 24.0],
+        [31.0, 32.0, 33.0, 34.0],
+        [41.0, 42.0, 43.0, 44.0],
+    ];
+    set_matrix(&mut inputs, TEXTURE, matrix);
+    let product: [f32; 4] = std::array::from_fn(|lane| {
+        products([
+            (s, matrix[0][lane]),
+            (t, matrix[1][lane]),
+            (1.0, matrix[2][lane]),
+        ])
+    });
+    for count in [0_u8, 2, 3, 4] {
+        let last = usize::from(if count == 0 { 2 } else { count });
+        let mut expected = if count == 0 {
+            [s, t, 0.0, 0.0]
+        } else {
+            product
+        };
+        expected[last..].fill(0.0);
+        for projected in [0, PROJECTED] {
+            if projected != 0 {
+                expected[3] = expected[last - 1];
+            }
+            let mut key = plain(FfVsFlags::HAS_NORMAL);
+            key.tex_coord_count = 1;
+            key.tci[0] = tci_entry(SPHERE_MAP, 0);
+            key.tt_flags[0] = count | projected;
+            let Some(vertex) = Vertex::of(&key, &inputs) else {
+                return;
+            };
+            let name = format!("flags {:#x}", key.tt_flags[0]);
+            assert_close(&name, vertex.get("texcoord0"), expected);
+        }
+    }
+}
+
 /// The normal in a reflection keeps its length, as D3D9 only normalizes it on request.
 #[test]
 fn a_reflection_takes_the_normal_as_it_is() {

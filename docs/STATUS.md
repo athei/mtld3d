@@ -585,6 +585,11 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   of the vertex colour that stands for it, only with `shader.language = air`.
   The MSL shaders multiply it with the highlight and the alpha of the light. No
   knob beyond that key.
+- `D3DTSS_TCI_SPHEREMAP` gives a coordinate of two components, so the third
+  row of the texture matrix moves it and a projected one without a matrix is
+  divided by `y`, only with `shader.language = air`. The MSL shaders give it
+  three: the fourth row moves it, and the divisor is zero. No knob beyond that
+  key.
 - A `D3DSAMP_BORDERCOLOR` other than transparent black, opaque black or
   opaque white reads as opaque black under `D3DTADDRESS_BORDER`; D3D9
   returns the colour the game set. No knob.

@@ -8,7 +8,7 @@ use mtld3d_types::{
 use super::{
     super::{
         super::ff::{tt_count, tt_projected},
-        Intrinsic,
+        Intrinsic, Value,
         parts::Lanes,
     },
     vector::{Vector, accumulate, dot, length, negate, normalize, xyz},
@@ -23,17 +23,20 @@ impl Vertex<'_> {
     pub fn coordinate(&mut self, stage: usize, eye: &Lanes) -> Lanes {
         let zero = self.builder.f32(0.0);
         // The key holds the high word of the state.
-        let generated = match u32::from(self.key.tci_mode(stage)) << 16 {
-            D3DTSS_TCI_CAMERASPACENORMAL => Some(self.normal()),
-            D3DTSS_TCI_CAMERASPACEPOSITION => Some(xyz(*eye)),
-            D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR => Some(self.reflection(eye)),
-            D3DTSS_TCI_SPHEREMAP => Some(self.sphere(eye)),
-            _ => None,
+        let ([x, y, z], size) = match u32::from(self.key.tci_mode(stage)) << 16 {
+            D3DTSS_TCI_CAMERASPACENORMAL => (self.normal(), 3),
+            D3DTSS_TCI_CAMERASPACEPOSITION => (xyz(*eye), 3),
+            D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR => (self.reflection(eye), 3),
+            D3DTSS_TCI_SPHEREMAP => {
+                let [x, y] = self.sphere(eye);
+                ([x, y, zero], 2)
+            }
+            _ => {
+                let (raw, size) = self.set(stage);
+                return self.matrix_product(stage, raw, size);
+            }
         };
-        let (raw, size) = match generated {
-            Some([x, y, z]) => ([x, y, z, zero], 3),
-            None => self.set(stage),
-        };
+        let raw = [x, y, z, zero];
         self.matrix_product(stage, raw, size)
     }
 
@@ -108,17 +111,15 @@ impl Vertex<'_> {
     }
 
     /// Where a sphere map shows the reflection.
-    fn sphere(&mut self, eye: &Lanes) -> Vector {
-        let mut reflection = self.reflection(eye);
-        let [zero, half, one, two] = [0.0, 0.5, 1.0, 2.0].map(|value| self.builder.f32(value));
-        reflection[2] = self.builder.fsub(reflection[2], one);
-        let size = length(self.builder, &reflection);
+    fn sphere(&mut self, eye: &Lanes) -> [Value; 2] {
+        let [x, y, z] = self.reflection(eye);
+        let [half, one, two] = [0.5, 1.0, 2.0].map(|value| self.builder.f32(value));
+        let z = self.builder.fsub(z, one);
+        let size = length(self.builder, &[x, y, z]);
         let size = self.builder.fmul(size, two);
-        for lane in &mut reflection[..2] {
-            let part = self.builder.fdiv(*lane, size);
-            *lane = self.builder.fadd(part, half);
-        }
-        reflection[2] = zero;
-        reflection
+        [x, y].map(|lane| {
+            let part = self.builder.fdiv(lane, size);
+            self.builder.fadd(part, half)
+        })
     }
 }
