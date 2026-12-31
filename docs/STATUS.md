@@ -581,6 +581,10 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - The diffuse light of a normal longer than one counts in full, and only the
   sum of the lights is limited, with `shader.language = air`. The MSL shaders
   limit `N.L` of each light to one. No knob beyond that key.
+- The alpha of a lit specular colour is the alpha of the specular material, or
+  of the vertex colour that stands for it, only with `shader.language = air`.
+  The MSL shaders multiply it with the highlight and the alpha of the light. No
+  knob beyond that key.
 - A `D3DSAMP_BORDERCOLOR` other than transparent black, opaque black or
   opaque white reads as opaque black under `D3DTADDRESS_BORDER`; D3D9
   returns the colour the game set. No knob.

@@ -323,7 +323,7 @@ fn a_lit_color_lies_between_zero_and_one() {
     assert_close("limits", vertex.get("color0"), [0.0, 1.0, 0.0, 1.0]);
 }
 
-/// The specular colour is `light * material * cos(half angle) ^ power`, alpha included.
+/// The specular colour is `light * material * cos(half angle) ^ power`.
 ///
 /// The light shines from (0, -0.8, -0.6). A viewer far away looks along z, so
 /// the half vector is (0, -0.8, -1.6) and its cosine with the normal is
@@ -349,7 +349,7 @@ fn a_highlight_takes_the_half_vector() {
             let mut inputs = facing_vertex();
             let [x, y, z] = position;
             inputs.set_attribute(POSITION, [x, y, z, 1.0]);
-            inputs.set(SPECULAR, [0.5, 1.0, 1.0, 1.0]);
+            inputs.set(SPECULAR, [0.5, 1.0, 1.0, 0.0]);
             inputs.set(POWER, [power, 77.0, 77.0, 77.0]);
             light.set(&mut inputs, 0);
             let key = lit(flags | FfVsFlags::SPECULAR_ENABLE, &[Kind::Directional]);
@@ -358,7 +358,7 @@ fn a_highlight_takes_the_half_vector() {
                 return;
             };
             let part = cosine.powf(power) / 2.0;
-            let expected = [part, part, part / 2.0, part];
+            let expected = [part, part, part / 2.0, 0.0];
             assert_close(&name, vertex.get("color1"), expected);
         }
     }
@@ -380,7 +380,7 @@ fn a_highlight_needs_light_that_arrives() {
         (behind, 9.0, 0.0),
     ] {
         let mut inputs = facing_vertex();
-        inputs.set(SPECULAR, [1.0; 4]);
+        inputs.set(SPECULAR, [1.0, 1.0, 1.0, 0.0]);
         inputs.set(POWER, [2.0; 4]);
         let light = Light {
             position,
@@ -393,7 +393,50 @@ fn a_highlight_needs_light_that_arrives() {
         let Some(vertex) = vertex(&name, &key, &inputs) else {
             return;
         };
-        assert_close(&name, vertex.get("color1"), [expected; 4]);
+        let expected = [expected, expected, expected, 0.0];
+        assert_close(&name, vertex.get("color1"), expected);
+    }
+}
+
+/// The alpha of the specular colour is the one of its source, limited, with any light or none.
+///
+/// The twin multiplies it with the highlight and an alpha of the light.
+#[test]
+fn a_highlight_has_the_alpha_of_the_material() {
+    let front = Light {
+        direction: [0.0, 0.0, 1.0],
+        specular: [0.5, 0.5, 0.5, 0.25],
+        ..NO_LIGHT
+    };
+    let back = Light {
+        direction: [0.0, 0.0, -1.0],
+        ..front
+    };
+    let flags = FfVsFlags::SPECULAR_ENABLE
+        | FfVsFlags::COLOR_VERTEX
+        | FfVsFlags::HAS_COLOR0
+        | FfVsFlags::HAS_COLOR1;
+    for (light, highlight) in [(None, 0.0), (Some(front), 0.5), (Some(back), 0.0)] {
+        for (source, alpha, expected) in
+            [(0, 0.55, 0.55), (0, 1.5, 1.0), (1, 9.0, 0.8), (2, 9.0, 0.4)]
+        {
+            let mut inputs = facing_vertex();
+            inputs.set(SPECULAR, [1.0, 1.0, 1.0, alpha]);
+            inputs.set_attribute(COLORS, [1.0, 1.0, 1.0, 0.8]);
+            inputs.set_attribute(COLORS + 1, [1.0, 1.0, 1.0, 0.4]);
+            let kinds = [Kind::Directional];
+            let mut key = lit(flags, &kinds[..usize::from(light.is_some())]);
+            if let Some(light) = light {
+                light.set(&mut inputs, 0);
+            }
+            key.specular_source = source;
+            let Some(vertex) = Vertex::of(&key, &inputs) else {
+                return;
+            };
+            let name = format!("highlight {highlight}, source {source}, alpha {alpha}");
+            let expected = [highlight, highlight, highlight, expected];
+            assert_close(&name, vertex.get("color1"), expected);
+        }
     }
 }
 
@@ -416,14 +459,14 @@ fn an_unlit_highlight_keeps_the_vertex_color() {
 /// Each material colour comes from the material or from one of the vertex colours.
 ///
 /// The ambient light is one eighth, the diffuse light and the highlight one
-/// quarter.
+/// quarter. The alpha of the light is one, as the twin multiplies with it.
 #[test]
 fn each_material_color_has_its_source() {
     let mut inputs = facing_vertex();
     let light = Light {
         direction: [0.0, 0.0, 1.0],
         diffuse: [0.25; 3],
-        specular: [0.25; 4],
+        specular: [0.25, 0.25, 0.25, 1.0],
         ..NO_LIGHT
     };
     light.set(&mut inputs, 0);
@@ -474,6 +517,7 @@ fn each_material_color_has_its_source() {
                     second[lane] = 0.25 * part(2);
                 }
                 first[3] = if index == 0 { taken[3] } else { 1.0 };
+                second[3] *= 4.0;
                 assert_close(&name, vertex.get("color0"), first);
                 assert_close(&name, vertex.get("color1"), second);
             }
@@ -535,7 +579,7 @@ fn a_vertex_color_of_floats_is_limited() {
 #[test]
 fn an_endless_highlight_is_white_or_black() {
     let mut inputs = facing_vertex();
-    inputs.set(SPECULAR, [1.0; 4]);
+    inputs.set(SPECULAR, [1.0, 1.0, 1.0, 0.0]);
     inputs.set(POWER, [-1000.0; 4]);
     // The attenuation doubles what arrives, which is past the range again.
     for (slot, specular) in [[0.5, 0.0, 0.0, 0.0], [0.0, 0.5, 0.0, 0.0]]
@@ -592,7 +636,7 @@ fn large_highlights_keep_their_sizes() {
 #[test]
 fn an_endless_highlight_out_of_range_is_black() {
     let mut inputs = facing_vertex();
-    inputs.set(SPECULAR, [1.0; 4]);
+    inputs.set(SPECULAR, [1.0, 1.0, 1.0, 0.0]);
     inputs.set(POWER, [-1000.0; 4]);
     let light = Light {
         position: [0.0, -4.0, 2.0],
@@ -613,7 +657,7 @@ fn an_endless_highlight_out_of_range_is_black() {
 fn a_half_vector_of_zero_has_no_highlight() {
     let mut inputs = facing_vertex();
     inputs.set_attribute(NORMAL, [0.0, 0.0, 1.0, 0.0]);
-    inputs.set(SPECULAR, [1.0; 4]);
+    inputs.set(SPECULAR, [1.0, 1.0, 1.0, 0.0]);
     inputs.set(POWER, [0.0; 4]);
     let light = Light {
         direction: [0.0, 0.0, -1.0],

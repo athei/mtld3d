@@ -362,6 +362,10 @@ record. A knob, where one makes sense, is named with its default.
   sum of the lights at the end, and so do the AIR shaders. It shows with a
   normal longer than one, which a world matrix that shrinks gives without
   `D3DRS_NORMALIZENORMALS`.
+- **MSL lights the alpha of the specular colour.** WARP and the reference
+  rasterizer give the alpha of the specular material source, limited to 0 to
+  1, whatever light there is, and so do the AIR shaders. The MSL shaders
+  multiply it with the highlight and the alpha of the light's specular colour.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such
