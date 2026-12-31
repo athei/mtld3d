@@ -140,6 +140,18 @@ pub fn draw_pixel(
     draw_pixel_on(&devices, emitter, program, variant, inputs)
 }
 
+/// As [`draw_pixel`], on WARP alone, which answers as the hardware device.
+///
+/// It is for a draw the reference rasterizer has a habit of its own in.
+pub fn draw_pixel_in_hardware(
+    emitter: &mut Emitter,
+    program: &DxsoProgram,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Result<Pixels, AirError> {
+    draw_pixel_on(&Devices::hardware(), emitter, program, variant, inputs)
+}
+
 fn draw_pixel_on(
     devices: &Devices,
     emitter: &mut Emitter,
@@ -394,8 +406,9 @@ impl Probe {
 
 /// WARP and the reference rasterizer.
 pub struct Devices {
-    /// `None` for a shader only the other one can draw.
+    /// `None` for a shader only the other one can draw, or where it is the other one.
     warp: Option<Device>,
+    /// The other device, WARP itself where it draws alone.
     reference: Device,
 }
 
@@ -413,6 +426,14 @@ impl Devices {
         Self {
             warp: Some(Device::warp(side)),
             reference,
+        }
+    }
+
+    /// WARP without the reference rasterizer.
+    fn hardware() -> Self {
+        Self {
+            warp: None,
+            reference: Device::warp(PIXEL_SIZE),
         }
     }
 

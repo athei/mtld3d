@@ -1,9 +1,10 @@
 //! Samples of an input in code only some pixels of a quad run, for every device.
 //!
-//! D3D9 permits them there, and their level is that of the whole quad. The
-//! coordinate changes by so much from pixel to pixel that no pixel reads the
-//! finest level of the texture, which is what a pixel without a neighbour
-//! finds.
+//! D3D9 permits them there and does not say which level they have. WARP and the
+//! project take that of the whole quad. The coordinate changes by so much from
+//! pixel to pixel that no pixel reads the finest level of the texture then,
+//! which is what the reference rasterizer reads without the neighbours. It
+//! draws no part of these tests, see `slope-in-a-block` in the table.
 
 use super::{
     program::{
@@ -125,7 +126,7 @@ fn level(texel: [f32; 4]) -> Option<usize> {
     })
 }
 
-/// Draw a shader with a coordinate of this scale and hold it against D3D9.
+/// Draw a shader with a coordinate of this scale and hold it against the interpreter.
 ///
 /// The change from pixel to pixel is so large that every sample outside the
 /// quads where the two triangles meet reads the level `finest` or a coarser one.
@@ -140,7 +141,7 @@ fn check(name: &str, program: &DxsoProgram, (scale, finest): (f32, usize)) {
             vertex[16..18].copy_from_slice(&corner.map(|side| side * scale));
         }
         let variant = VariantKey::default();
-        let pixels = scene::draw_pixel(&mut Emitter::new(), program, variant, &inputs);
+        let pixels = scene::draw_pixel_in_hardware(&mut Emitter::new(), program, variant, &inputs);
         let pixels = pixels.unwrap_or_else(|error| panic!("{name}: {error:?}"));
         reference::assert_pixels(name, program, variant, &inputs, &pixels);
         let ran = |at: usize| pixels[0][at][0].to_bits() != SKIPPED[0].to_bits();
@@ -163,7 +164,7 @@ fn check(name: &str, program: &DxsoProgram, (scale, finest): (f32, usize)) {
         }
     }
     println!("{name}: {split} samples in a split quad");
-    assert!(split > 50, "{name}: {split} samples in a split quad");
+    assert!(split > 200, "{name}: {split} samples in a split quad");
 }
 
 /// Scales of a coordinate, each with the finest level a pixel can read with it.

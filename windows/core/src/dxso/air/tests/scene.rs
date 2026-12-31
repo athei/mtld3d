@@ -27,7 +27,7 @@ mod draws;
 mod draws;
 
 #[cfg(windows)]
-pub use draws::{Devices, Draw, eight_bits};
+pub use draws::{Devices, Draw, draw_pixel_in_hardware, eight_bits};
 pub use draws::{
     IS_MICROSOFT, compare_pixel, compare_pixel_with, compare_vertex, coordinates, draw_pixel,
     draw_vertex, drawable_key, drawable_variant, refused,
@@ -35,7 +35,7 @@ pub use draws::{
 #[cfg(target_os = "macos")]
 pub use draws::{
     Pixel, Vertex, compare_fixed_pixel, compare_vertex_shader, coordinates_of, draw_centroids,
-    draw_pairs, draw_primaries, floats, showing_pixel_stage,
+    draw_pairs, draw_pixel as draw_pixel_in_hardware, draw_primaries, floats, showing_pixel_stage,
 };
 
 /// The number in a lane the devices of a draw do not agree on, or do not show.
