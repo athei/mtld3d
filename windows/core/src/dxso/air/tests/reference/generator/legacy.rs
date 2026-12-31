@@ -282,6 +282,7 @@ impl Legacy<'_> {
                 let is_divided = self.divisions > 0 && self.writer.one_in(3);
                 let source = if is_divided {
                     self.divisions -= 1;
+                    self.flat |= 1 << index;
                     source.modifier(BY_Z)
                 } else {
                     source
@@ -305,6 +306,9 @@ impl Legacy<'_> {
                     self.colored | bit
                 };
             } else {
+                if is_divided {
+                    self.flat |= 1 << index;
+                }
                 self.writer.op(TEXLD, r(index).all(), &[source]);
                 self.whole |= bit;
                 self.colored |= bit;
@@ -568,7 +572,8 @@ fn hold_still(inputs: &mut Inputs, random: &mut Random) {
 /// Bind a texture with the lanes the instruction of its stage computes.
 ///
 /// D3D9 names a 2D texture for two numbers, and a cube or a volume for three.
-/// It does not say what an instruction draws from another one.
+/// It does not say what an instruction draws from another one. A coordinate
+/// that `_dz` or `_dw` divides has two defined lanes.
 const fn fit_textures(variant: &mut VariantKey, [flat, spatial]: [u16; 2], seed: u64) {
     variant.cube_sampler_mask &= !flat;
     variant.volume_sampler_mask &= !flat;
