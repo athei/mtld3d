@@ -17,6 +17,13 @@ use crate::dxso::LOG_TARGET;
 /// Render targets a pixel stage writes.
 pub const COLORS: usize = 4;
 
+/// The members of both colours, one bit each.
+///
+/// By the text of D3D9 a colour keeps to the covered part of a pixel from
+/// `ps_2_0` on. The texture stages take theirs alike, which the devices of
+/// Microsoft do not agree on.
+pub const BOTH_COLORS: u32 = 0b11 << COLOR;
+
 /// Texture coordinates a point sprite replaces.
 const SPRITE_COORDINATES: usize = 8;
 
@@ -46,7 +53,12 @@ pub struct Results<'a> {
 
 impl Varyings {
     /// Add the position and the fixed varyings.
-    pub fn declare(builder: &mut FunctionBuilder, variant: VariantKey) -> Self {
+    ///
+    /// The members in `centroids`, one bit each, are interpolated to a place
+    /// of the pixel the triangle covers and never leave the range of its
+    /// corners. The others are those of the centre, which the triangle can
+    /// miss with multisampling.
+    pub fn declare(builder: &mut FunctionBuilder, variant: VariantKey, centroids: u32) -> Self {
         let position = builder.argument(Argument::Position);
         let mut members = [position; FIXED];
         let is_flat = variant.flags.contains(VariantFlags::FLAT_SHADE);
@@ -54,6 +66,8 @@ impl Varyings {
             let is_color = (COLOR..FOG).contains(&member);
             members[member] = builder.argument(if is_flat && is_color {
                 Argument::FlatVarying(semantic)
+            } else if centroids & (1 << member) != 0 {
+                Argument::CentroidVarying(semantic)
             } else {
                 Argument::Varying(semantic)
             });

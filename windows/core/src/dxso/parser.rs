@@ -159,6 +159,7 @@ pub fn parse(bytecode: &[u32]) -> Result<DxsoProgram, DxsoError> {
                         usage_index: (usage_token >> 16) & 0xF,
                         reg,
                         mask: WriteMask(((dst_token >> 16) & 0xF) as u8),
+                        mods: decode_dst_mods(dst_token),
                     }
                 };
                 declarations.push(decl);
@@ -375,17 +376,13 @@ fn decode_dst(bc: &[u32], pos: usize) -> Result<(DstOperand, usize), DxsoError> 
     }
     let kind = decode_reg_type(tok)?;
     let write_mask = ((tok >> 16) & 0xF) as u8;
-    let result_mod = (tok >> 20) & 0xF;
     let shift_raw = ((tok >> 24) & 0xF) as i8;
     let shift_scale = if shift_raw & 0x8 != 0 {
         shift_raw - 16
     } else {
         shift_raw
     };
-    let mut mods = DstMods::empty();
-    mods.set(DstMods::SATURATE, result_mod & 1 != 0);
-    mods.set(DstMods::PARTIAL_PRECISION, result_mod & 2 != 0);
-    mods.set(DstMods::CENTROID, result_mod & 4 != 0);
+    let mods = decode_dst_mods(tok);
     Ok((
         DstOperand {
             reg: Register {
@@ -398,6 +395,15 @@ fn decode_dst(bc: &[u32], pos: usize) -> Result<(DstOperand, usize), DxsoError> 
         },
         1,
     ))
+}
+
+/// The result modifiers of a destination token.
+fn decode_dst_mods(token: u32) -> DstMods {
+    let mut mods = DstMods::empty();
+    mods.set(DstMods::SATURATE, token & (1 << 20) != 0);
+    mods.set(DstMods::PARTIAL_PRECISION, token & (1 << 21) != 0);
+    mods.set(DstMods::CENTROID, token & (1 << 22) != 0);
+    mods
 }
 
 fn decode_src(bc: &[u32], pos: usize, sm1: bool) -> Result<(SrcOperand, usize), DxsoError> {

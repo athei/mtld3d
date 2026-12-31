@@ -13,6 +13,7 @@ use super::super::{
 };
 use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};
 
+mod centroid;
 mod flow;
 mod forms;
 mod linkage;

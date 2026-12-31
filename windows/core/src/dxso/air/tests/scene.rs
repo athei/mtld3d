@@ -599,6 +599,96 @@ pub fn compare_fixed_pixel(
     Ok(compare_pixel_sources(&air, &twin, variant, inputs))
 }
 
+/// An MSL vertex stage whose varyings are one in the lane of the corner's number and in the last.
+fn primary_vertex_stage(twin: &str) -> String {
+    let mut source =
+        String::from("#include <metal_stdlib>\nusing namespace metal;\nstruct Varyings {\n");
+    let members = varyings(twin);
+    for (_, member) in &members {
+        let _ = writeln!(source, "    {member}");
+    }
+    let _ = writeln!(
+        source,
+        "}};\nvertex Varyings {VS_ENTRY}(constant float4 *in [[buffer(0)]], uint id [[vertex_id]]) {{\n    \
+         Varyings out;\n    out.position = in[id * 16];\n    out.point_size = 1.0;\n    out.fog_z = 0.0;"
+    );
+    for (name, _) in &members {
+        if !["position", "point_size", "fog_z"].contains(name) {
+            let _ = writeln!(
+                source,
+                "    out.{name} = float4(id == 0, id == 1, id == 2, 1);"
+            );
+        }
+    }
+    source.push_str("    return out;\n}\n");
+    source
+}
+
+/// A pixel of a triangle drawn with several samples.
+pub struct Pixel {
+    /// The share each corner has in the centre, below zero for a centre the triangle misses.
+    pub center: [f32; 3],
+    /// What the samples the triangle covers have; a pixel has at least one.
+    pub samples: Vec<[f32; 4]>,
+}
+
+/// Draw a triangle whose corners have a primary colour each in every varying.
+///
+/// `None` without a Metal device.
+pub fn draw_primaries(
+    emitter: &mut Emitter,
+    shader: &PixelShader<'_>,
+    variant: VariantKey,
+    inputs: &Inputs,
+) -> Result<Option<Vec<Pixel>>, AirError> {
+    const CORNERS: [[f32; 2]; 3] = [[-0.95, -0.9], [0.9, 0.97], [0.2, -0.3]];
+    let area = |[a, b, c]: [[f32; 2]; 3]| {
+        (b[0] - a[0]).mul_add(c[1] - a[1], -((c[0] - a[0]) * (b[1] - a[1])))
+    };
+    let air = shader.air(emitter, variant)?;
+    let vertex = primary_vertex_stage(&shader.msl(variant));
+    let mut vertices = vec![0.0; CORNERS.len() * VERTEX_FLOATS];
+    for (vertex, [x, y]) in vertices.chunks_mut(VERTEX_FLOATS).zip(CORNERS) {
+        vertex[..4].copy_from_slice(&[x, y, 0.5, 1.0]);
+    }
+    let call = Draw {
+        size: PIXEL_SIZE,
+        vertex: vec![floats(0, &vertices)],
+        pixel: inputs.pixel_buffers(),
+        textures: vec![Image::Varied; SLOTS],
+        points: false,
+    };
+    let targets = Targets {
+        attributes: 0,
+        colors: 1,
+    };
+    let drawn = metal::draw_samples(&Source::Msl(&vertex), &Source::Air(&air), &targets, &call);
+    let Some(drawn) = drawn else {
+        return Ok(None);
+    };
+    let sides = (0..PIXEL_SIZE * PIXEL_SIZE).map(|at| [at % PIXEL_SIZE, at / PIXEL_SIZE]);
+    let pixels = sides.zip(drawn[0].chunks(metal::SAMPLES));
+    let pixels = pixels.map(|([x, y], samples)| {
+        let place = |at: usize| {
+            let at = u8::try_from(at).expect("a small target");
+            f32::from(at).mul_add(0.125, -0.9375)
+        };
+        let center = [0, 1, 2].map(|corner| {
+            let mut corners = CORNERS;
+            corners[corner] = [place(x), -place(y)];
+            area(corners) / area(CORNERS)
+        });
+        let samples = samples.iter().filter(|sample| sample[0] > CLEAR);
+        Pixel {
+            center,
+            samples: samples.copied().collect(),
+        }
+    });
+    Ok(Some(
+        pixels.filter(|pixel| !pixel.samples.is_empty()).collect(),
+    ))
+}
+
 fn compare_pixel_sources(
     air: &[u8],
     twin: &str,

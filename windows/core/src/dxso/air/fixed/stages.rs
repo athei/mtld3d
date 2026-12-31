@@ -42,7 +42,10 @@ impl Operation {
     /// Selections, products and blends stay in that range with their
     /// operands. Of those only a texel can leave it: the constants are packed
     /// colours, every stage limits its result, and the vertex stage limits
-    /// both colours. A `vs_3_0` does not, but D3D9 pairs it with `ps_3_0` only.
+    /// both colours, which the pixel stage reads at a place inside the
+    /// triangle. A `vs_3_0` does not limit them. The assumption is that no
+    /// application pairs it with texture stages: D3D9 allows that only where
+    /// the processor runs the vertex shader.
     fn needs_limit(self) -> bool {
         let [third, first, second] = self
             .arguments

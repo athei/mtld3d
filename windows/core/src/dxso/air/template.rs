@@ -147,6 +147,7 @@ texts! {
     VertexOutput = "air.vertex_output";
     FragmentInput = "air.fragment_input";
     Center = "air.center";
+    Centroid = "air.centroid";
     Perspective = "air.perspective";
     NoPerspective = "air.no_perspective";
     Flat = "air.flat";

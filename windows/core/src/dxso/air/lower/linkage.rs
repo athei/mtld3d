@@ -5,7 +5,7 @@
 
 use super::super::{
     super::{
-        ir::{Declaration, DxsoProgram, Register},
+        ir::{Declaration, DstMods, DxsoProgram, Register},
         link::Semantic,
     },
     linkage::{FOG, POINT_SIZE, fixed_member},
@@ -17,6 +17,8 @@ pub struct Element {
     pub reg: Register,
     /// The lanes the semantic has in the register, one bit each and never none.
     pub mask: u8,
+    /// Whether it asks for the value at a covered place of the pixel.
+    pub is_centroid: bool,
 }
 
 /// The register declarations of a shader, in order.
@@ -27,10 +29,12 @@ pub fn elements(program: &DxsoProgram) -> impl Iterator<Item = Element> + '_ {
             usage_index,
             reg,
             mask,
+            mods,
         } => Some(Element {
             semantic: Semantic::new(*usage, *usage_index),
             reg: *reg,
             mask: if mask.0 == 0 { 0b1111 } else { mask.0 },
+            is_centroid: mods.contains(DstMods::CENTROID),
         }),
         Declaration::Sampler { .. } => None,
     })

@@ -560,8 +560,14 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
   texture stage are limited to 0 to 1 only with `shader.language = air`. The
   limit comes ahead of the alpha test, the fog and the sRGB encoding. The MSL
   shaders have none for the `ps_1_x` colour, and none for a stage that selects,
-  multiplies or blends, which shows with a texture of a float format. No knob
-  beyond that key.
+  multiplies or blends, which shows with a texture of a float or signed
+  format. No knob beyond that key.
+- With multisampling a triangle can cover a pixel and miss its centre. D3D9
+  keeps every colour from `ps_2_0` on and every input declared with `_centroid`
+  to the covered part of the pixel, which happens only with
+  `shader.language = air`. So do the colours the texture stages read. The MSL
+  shaders interpolate to the centre, where a value can leave the range of the
+  triangle's corners. No knob beyond that key.
 - `D3DTOP_BUMPENVMAPLUMINANCE` scales the colour of the next stage's texel and
   leaves its alpha only with `shader.language = air`. The MSL shaders scale
   the alpha too. No knob beyond that key.

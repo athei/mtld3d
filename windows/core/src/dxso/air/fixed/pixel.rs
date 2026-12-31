@@ -8,7 +8,7 @@ use super::{
         AirError, Argument, Buffer, FunctionBuilder, Intrinsic, Stage, TextureKind, Value,
         linkage::{COLOR, TEXCOORD},
         parts::Lanes,
-        pixel_stage::{End, Results, Varyings},
+        pixel_stage::{BOTH_COLORS, End, Results, Varyings},
         sampling::{self, Samplers, Tables},
     },
     vector::split,
@@ -56,7 +56,7 @@ pub fn lower(
 ) -> Result<(), AirError> {
     let key = &key.canonical();
     builder.begin(Stage::Pixel);
-    let mut varyings = Varyings::declare(builder, variant);
+    let mut varyings = Varyings::declare(builder, variant, BOTH_COLORS);
     varyings.place_sprite(builder, variant);
     let end = End::declare(builder, variant);
     let tables = Tables::declare(builder, variant);

@@ -174,6 +174,13 @@ pub struct Dst(u32);
 #[derive(Clone, Copy)]
 pub struct Src(u32, Option<u32>);
 
+impl Dst {
+    /// The register of a declaration with `_centroid`.
+    pub const fn centroid(self) -> Self {
+        Self(self.0 | (1 << 22))
+    }
+}
+
 impl Reg {
     /// Write the lanes of `mask`.
     pub const fn write(self, mask: u32) -> Dst {

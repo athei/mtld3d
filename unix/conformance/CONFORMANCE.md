@@ -328,6 +328,16 @@ record. A knob, where one makes sense, is named with its default.
   -2 gives 1. The AIR shaders do the same. The MSL shaders limit the operations
   that add, subtract or scale and pass a texel outside the range through the
   others.
+- **`_centroid` has no effect in MSL, and neither have colours their own.**
+  D3D9's text gives every colour input from `ps_2_0` on the `_centroid`
+  modifier, which keeps a value within the range of the triangle where a pixel
+  is covered in part and its centre is not. The AIR shaders follow the text.
+  With 4 samples WARP and the reference rasterizer agree on `ps_3_0`; in
+  `ps_2_x` only the reference one does it for `v#`. In `ps_1_x` both read the
+  colours at the centre and limit nothing, and so do the AIR shaders. The
+  colours of the texture stages leave the range on WARP and not on the
+  reference one, and AIR has them at the covered part. The MSL shaders
+  interpolate everything to the centre. With one sample there is no difference.
 - **`D3DTOP_BUMPENVMAPLUMINANCE` scales the alpha in MSL.** WARP and the
   reference rasterizer multiply only red, green and blue of the next stage's
   texel by the luminance, which is limited to 0 to 1, and so do the AIR

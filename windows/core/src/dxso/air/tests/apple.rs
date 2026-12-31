@@ -127,7 +127,7 @@ pub const PIXEL: &[&str] = &[
     r#"!{i32 19, !"air.fragment_input", !"generated(6color1Dv4_f)", !"air.center", !"air.perspective", !"air.arg_type_name", !"float4", !"air.arg_unused"}"#,
     r#"!{i32 20, !"air.fragment_input", !"generated(3fogDv4_f)", !"air.center", !"air.perspective", !"air.arg_type_name", !"float4", !"air.arg_unused"}"#,
     r#"!{i32 21, !"air.fragment_input", !"generated(5fog_zf)", !"air.center", !"air.no_perspective", !"air.arg_type_name", !"float", !"air.arg_unused"}"#,
-    r#"!{i32 22, !"air.fragment_input", !"generated(7normal0Dv4_f)", !"air.center", !"air.perspective", !"air.arg_type_name", !"float4"}"#,
+    r#"!{i32 22, !"air.fragment_input", !"generated(7normal0Dv4_f)", !"air.centroid", !"air.perspective", !"air.arg_type_name", !"float4"}"#,
     r#"!{i32 23, !"air.fragment_input", !"generated(13blendweight15Dv4_f)", !"air.flat", !"air.arg_type_name", !"float4"}"#,
     r#"!{i32 24, !"air.point_coord", !"air.arg_type_name", !"float2", !"air.arg_unused"}"#,
     r#"!{i32 25, !"air.buffer", !"air.location_index", i32 15, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 16, !"air.arg_type_align_size", i32 16, !"air.arg_type_name", !"float4", !"air.arg_unused"}"#,

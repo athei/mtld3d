@@ -718,7 +718,7 @@ fn full_pixel(emitter: &mut Emitter) -> Vec<u8> {
     let builder = emitter.begin(Stage::Pixel);
     let color = fixed_pixel_arguments(builder);
     let [normal, weight] = extra_varyings();
-    let normal = builder.argument(Argument::Varying(normal));
+    let normal = builder.argument(Argument::CentroidVarying(normal));
     let weight = builder.argument(Argument::FlatVarying(weight));
     builder.argument(Argument::PointCoord);
     for buffer in [

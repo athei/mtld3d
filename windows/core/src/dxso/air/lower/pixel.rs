@@ -4,13 +4,13 @@ use super::{
     super::{
         super::{
             VariantFlags, VariantKey,
-            ir::{DxsoProgram, RegKind, Register, ShaderType},
+            ir::{DeclUsage, DxsoProgram, RegKind, Register, ShaderType},
             link::{MAX_LINKED_INPUTS, Semantic},
         },
         AirError, Argument, Buffer, FunctionBuilder, Stage, Value,
-        linkage::{COLOR, POINT_SIZE, POSITION, TEXCOORD, fixed_member},
+        linkage::{COLOR, FIXED, POINT_SIZE, POSITION, TEXCOORD, fixed_member},
         parts::{Lanes, lanes, member, zero_vector},
-        pixel_stage::{COLORS, End, Results, Varyings},
+        pixel_stage::{BOTH_COLORS, COLORS, End, Results, Varyings},
         sampling::{self, Samplers, Tables},
     },
     FILE, Interface, Lowering, Source, TEMPS, Usage, Workspace,
@@ -77,7 +77,7 @@ pub fn lower<'a>(
 
     let builder = &mut *workspace.builder;
     builder.begin(Stage::Pixel);
-    let mut varyings = Varyings::declare(builder, variant);
+    let mut varyings = Varyings::declare(builder, variant, centroids(program));
     let extras = if program.major == 3 {
         Extras::declare(builder, program, variant.linked_input_mask)
     } else {
@@ -148,6 +148,26 @@ pub fn lower<'a>(
     Ok(())
 }
 
+/// The fixed members the shader reads at a covered place of the pixel, one bit each.
+///
+/// Those are both colours and what a declaration asks for with `_centroid`.
+/// Metal interpolates a semantic in one way, so one declaration of several is
+/// enough. A register with several semantics has each of them in its own way.
+/// Model 1 has no such modifier and reads its colours at the centre.
+fn centroids(program: &DxsoProgram) -> u32 {
+    if program.major < 2 {
+        return 0;
+    }
+    let declared = elements(program).filter(|element| element.is_centroid);
+    let members = declared.filter_map(|element| match element.reg.kind {
+        RegKind::Input if program.major > 2 => fixed_member(element.semantic),
+        RegKind::Addr if program.major == 2 => Some(TEXCOORD + usize::from(element.reg.index)),
+        _ => None,
+    });
+    let members = members.filter(|&member| member < FIXED);
+    members.fold(BOTH_COLORS, |all, member| all | 1 << member)
+}
+
 impl Extras {
     /// Add the semantics the vertex shader writes.
     fn declare(builder: &mut FunctionBuilder, program: &DxsoProgram, linked_mask: u8) -> Self {
@@ -166,7 +186,15 @@ impl Extras {
                 return extras;
             };
             let is_linked = linked_mask & (1 << len) != 0;
-            let value = is_linked.then(|| builder.argument(Argument::Varying(semantic)));
+            let is_centroid = semantic.usage() == DeclUsage::Color
+                || elements(program).any(|other| other.semantic == semantic && other.is_centroid);
+            let value = is_linked.then(|| {
+                builder.argument(if is_centroid {
+                    Argument::CentroidVarying(semantic)
+                } else {
+                    Argument::Varying(semantic)
+                })
+            });
             *extra = Some((semantic, value));
             len += 1;
         }

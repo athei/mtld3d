@@ -84,8 +84,10 @@ pub enum Argument {
     Attribute(u8),
     /// The fragment position, a `float4`.
     Position,
-    /// An interpolated `float4` varying.
+    /// A `float4` varying interpolated to the centre of the pixel.
     Varying(Semantic),
+    /// A `float4` varying interpolated to a place of the pixel the primitive covers.
+    CentroidVarying(Semantic),
     /// A `float4` varying taken from the provoking vertex.
     FlatVarying(Semantic),
     /// The depth fog reads, a `float` without perspective.
@@ -375,6 +377,13 @@ static INTERPOLATED: Tags = Tags::new(&[
     Tag::Text(Text::ArgTypeName),
     Tag::Text(Text::Float4),
 ]);
+/// A varying interpolated to a covered place, past its name.
+static CENTROID: Tags = Tags::new(&[
+    Tag::Text(Text::Centroid),
+    Tag::Text(Text::Perspective),
+    Tag::Text(Text::ArgTypeName),
+    Tag::Text(Text::Float4),
+]);
 /// A flat varying past its name.
 static FLAT: Tags = Tags::new(&[
     Tag::Text(Text::Flat),
@@ -480,9 +489,11 @@ impl Argument {
     #[must_use]
     pub fn ty(self) -> Ty {
         match self {
-            Self::Attribute(_) | Self::Position | Self::Varying(_) | Self::FlatVarying(_) => {
-                Ty::V4F32
-            }
+            Self::Attribute(_)
+            | Self::Position
+            | Self::Varying(_)
+            | Self::CentroidVarying(_)
+            | Self::FlatVarying(_) => Ty::V4F32,
             Self::FogZ => Ty::F32,
             Self::PointCoord => Ty::V2F32,
             Self::FrontFacing => Ty::I1,
@@ -529,6 +540,11 @@ impl Argument {
                 before: &FRAGMENT_INPUT,
                 middle: Middle::Name(semantic),
                 after: &INTERPOLATED,
+            },
+            Self::CentroidVarying(semantic) => Node {
+                before: &FRAGMENT_INPUT,
+                middle: Middle::Name(semantic),
+                after: &CENTROID,
             },
             Self::FlatVarying(semantic) => Node {
                 before: &FRAGMENT_INPUT,

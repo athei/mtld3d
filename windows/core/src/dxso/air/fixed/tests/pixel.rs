@@ -9,6 +9,10 @@ use super::{
     stages::{inputs, select, stage, textured},
     *,
 };
+use crate::dxso::air::tests::{
+    disassembly::Module,
+    scene::{Pixel, PixelShader},
+};
 
 const PLAIN: VariantKey = VariantKey::DEFAULT;
 
@@ -353,6 +357,37 @@ fn a_flat_color_comes_from_the_first_vertex() {
         found[vertex] = true;
     }
     assert_eq!(found, [true; 2]);
+}
+
+/// Both colours are those of a covered place of the pixel, the coordinates those of its centre.
+///
+/// With multisampling a triangle can miss the centre of a pixel it draws, and
+/// a colour interpolated to there leaves the range of the three corners.
+#[test]
+fn a_color_stays_within_the_triangle() {
+    for argument in [D3DTA_DIFFUSE, D3DTA_SPECULAR] {
+        let key = cascade([select(argument)]);
+        let shader = PixelShader::Fixed(&key);
+        let pixels = scene::draw_primaries(&mut Emitter::new(), &shader, PLAIN, &inputs());
+        let Some(pixels) = pixels.expect("a stage") else {
+            return;
+        };
+        let mut missed = 0;
+        for Pixel { center, samples } in &pixels {
+            missed += usize::from(center.iter().any(|&lane| lane < -0.02));
+            let mut lanes = samples.iter().flatten();
+            let is_inside = lanes.all(|lane| (-1e-6..=1.0 + 1e-6).contains(lane));
+            assert!(is_inside, "{samples:?} where the centre is {center:?}");
+        }
+        assert!(missed > 5, "{missed} pixels with a centre outside");
+    }
+    let key = cascade([textured(select(D3DTA_TEXTURE))]);
+    let mut emitter = Emitter::new();
+    let module = Module::new(emitter.fixed_pixel(&key, PLAIN).expect("a stage").bytes());
+    for node in module.signature("air.fragment") {
+        let is_color = node.contains("(6color");
+        assert_eq!(node.contains("air.centroid"), is_color, "{node}");
+    }
 }
 
 /// Every option of the variant with a textured cascade, against the twin.
