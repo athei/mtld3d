@@ -14,8 +14,11 @@ use mtld3d_shared::mtl::{
     VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
 
-use super::metal::{
-    self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, attribute_floats, bytes,
+use super::{
+    limits,
+    metal::{
+        self, Bound, CLEAR, Draw, Image, Source, Targets, VERTEX_BYTES, attribute_floats, bytes,
+    },
 };
 use crate::{
     dxso::{
@@ -97,7 +100,7 @@ impl PixelShader<'_> {
         result.map(|air| air.bytes().to_vec())
     }
 
-    /// The MSL twin, with the limit of the colour of model 1 that only AIR has.
+    /// The MSL twin, with the limits of model 1 and of the texture stages that only AIR has.
     fn msl(&self, variant: VariantKey) -> String {
         match *self {
             Self::Program(program) => {
@@ -105,12 +108,9 @@ impl PixelShader<'_> {
                 if program.major > 1 {
                     return twin;
                 }
-                let (body, end) = twin
-                    .split_once("oC0 = r[0];")
-                    .expect("the colour of model 1");
-                format!("{body}oC0 = saturate(r[0]);{end}")
+                limits::limit_last_color(&twin)
             }
-            Self::Fixed(key) => emit_ps_ff(key, variant),
+            Self::Fixed(key) => limits::limit_stages(&emit_ps_ff(key, variant)),
         }
     }
 }

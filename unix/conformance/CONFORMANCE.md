@@ -321,6 +321,13 @@ record. A knob, where one makes sense, is named with its default.
   and DXVK's shader converter (dxbc-spirv, `emitColorStore` in
   `sm3_io_map.cpp`) write `r0` without a limit. `shader.language` picks the
   form.
+- **A texture stage that selects, multiplies or blends has no limit in MSL.**
+  WARP and the reference rasterizer limit the result of every fixed-function
+  stage to 0 to 1, colour and alpha, and leave the texel itself as it is: a
+  texel of 3 selected by one stage and less 1 in the next gives 0, and -2 times
+  -2 gives 1. The AIR shaders do the same. The MSL shaders limit the operations
+  that add, subtract or scale and pass a texel outside the range through the
+  others.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such

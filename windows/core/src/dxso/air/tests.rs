@@ -8,6 +8,7 @@ use crate::dxso::{
 
 mod apple;
 pub mod disassembly;
+pub mod limits;
 pub mod metal;
 pub mod program;
 mod reader;

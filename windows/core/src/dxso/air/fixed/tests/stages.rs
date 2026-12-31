@@ -11,7 +11,7 @@ use mtld3d_types::{
     D3DTOP_SELECTARG2, D3DTOP_SUBTRACT,
 };
 
-use super::*;
+use super::{super::super::tests::disassembly::Module, *};
 
 /// What the registers hold at the start of every test.
 const DIFFUSE: [f32; 4] = [0.1875, 0.375, 0.625, 0.25];
@@ -127,6 +127,173 @@ fn each_operation_has_its_equation() {
             return;
         };
         assert_close(&name, color, expected);
+    }
+}
+
+/// Every stage limits its result to 0 to 1, which a texel of a float format can leave.
+///
+/// The texel itself has no limit: -2 times -2 is one, and so is one minus -2.
+#[test]
+fn each_result_is_limited_and_the_texel_is_not() {
+    let mut inputs = inputs();
+    inputs.image = Image::Signed;
+    let texel = Image::signed_texel([2, 1], 0);
+    let lanes = |compute: &dyn Fn(usize) -> f32| [0, 1, 2, 3].map(compute);
+    let limited = |compute: &dyn Fn(usize) -> f32| lanes(&|lane| compute(lane).clamp(0.0, 1.0));
+    let blend = |weight: &dyn Fn(usize) -> f32, first: [f32; 4], second: [f32; 4]| {
+        limited(&|lane| {
+            let weight = weight(lane);
+            products([(first[lane], weight), (second[lane], 1.0 - weight)])
+        })
+    };
+    assert!(texel.iter().any(|&lane| lane > 1.0) && texel.iter().any(|&lane| lane < 0.0));
+    let same = |op, arguments| textured(stage(op, arguments, op, arguments));
+    let selected = same(D3DTOP_SELECTARG1, [D3DTA_TEXTURE; 3]);
+    let first = limited(&|lane| texel[lane]);
+    let mut to_temp = selected;
+    to_temp.set_result(FfStageResult::Temp);
+    for (name, stages, expected) in [
+        ("texel", vec![selected], first),
+        (
+            "other argument",
+            vec![same(D3DTOP_SELECTARG2, [D3DTA_DIFFUSE, D3DTA_TEXTURE, 0])],
+            first,
+        ),
+        (
+            "texel by diffuse",
+            vec![same(D3DTOP_MODULATE, [D3DTA_TEXTURE, D3DTA_DIFFUSE, 0])],
+            limited(&|lane| texel[lane] * DIFFUSE[lane]),
+        ),
+        (
+            "square",
+            vec![same(D3DTOP_MODULATE, [D3DTA_TEXTURE; 3])],
+            limited(&|lane| texel[lane] * texel[lane]),
+        ),
+        (
+            "complement",
+            vec![same(
+                D3DTOP_SELECTARG1,
+                [D3DTA_TEXTURE | D3DTA_COMPLEMENT, 0, 0],
+            )],
+            limited(&|lane| 1.0 - texel[lane]),
+        ),
+        (
+            "two stages",
+            vec![
+                selected,
+                stage(
+                    D3DTOP_SUBTRACT,
+                    [D3DTA_CURRENT, D3DTA_TFACTOR, 0],
+                    D3DTOP_SUBTRACT,
+                    [D3DTA_CURRENT, D3DTA_TFACTOR, 0],
+                ),
+            ],
+            limited(&|lane| first[lane] - FACTOR[lane]),
+        ),
+        (
+            "temporary register",
+            vec![
+                to_temp,
+                stage(
+                    D3DTOP_SUBTRACT,
+                    [D3DTA_TEMP, D3DTA_TFACTOR, 0],
+                    D3DTOP_SUBTRACT,
+                    [D3DTA_TEMP, D3DTA_TFACTOR, 0],
+                ),
+            ],
+            limited(&|lane| first[lane] - FACTOR[lane]),
+        ),
+        (
+            "blend by the texel",
+            vec![same(
+                D3DTOP_BLENDTEXTUREALPHA,
+                [D3DTA_DIFFUSE, D3DTA_SPECULAR, 0],
+            )],
+            blend(&|_| texel[3], DIFFUSE, SPECULAR),
+        ),
+        (
+            "blend of the texel",
+            vec![same(
+                D3DTOP_BLENDDIFFUSEALPHA,
+                [D3DTA_TEXTURE, D3DTA_SPECULAR, 0],
+            )],
+            blend(&|_| DIFFUSE[3], texel, SPECULAR),
+        ),
+        (
+            "interpolation by the texel",
+            vec![same(
+                D3DTOP_LERP,
+                [D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTA_TEXTURE],
+            )],
+            blend(&|lane| texel[lane], DIFFUSE, SPECULAR),
+        ),
+    ] {
+        let mut key = cascade([]);
+        key.stages[..stages.len()].copy_from_slice(&stages);
+        let Some(color) = color(name, &key, VariantKey::default(), &inputs) else {
+            return;
+        };
+        assert_close(name, color, expected);
+    }
+}
+
+/// Only what can leave the range from 0 to 1 is limited, once per lane.
+#[test]
+fn nothing_is_limited_twice() {
+    let same = |op, arguments| stage(op, arguments, op, arguments);
+    let by_diffuse = [D3DTA_TEXTURE, D3DTA_DIFFUSE, 0];
+    let by_current = [D3DTA_TEXTURE, D3DTA_CURRENT, 0];
+    let texel_by_diffuse = textured(same(D3DTOP_MODULATE, by_diffuse));
+    for (name, stages, limits) in [
+        (
+            "constants",
+            vec![same(D3DTOP_MODULATE, [D3DTA_TFACTOR, D3DTA_DIFFUSE, 0])],
+            0,
+        ),
+        ("texel by diffuse", vec![texel_by_diffuse], 4),
+        (
+            "missing texture by diffuse",
+            vec![same(D3DTOP_MODULATE, by_diffuse)],
+            0,
+        ),
+        (
+            "blend by a missing texture",
+            vec![same(
+                D3DTOP_BLENDTEXTUREALPHA,
+                [D3DTA_DIFFUSE, D3DTA_SPECULAR, 0],
+            )],
+            0,
+        ),
+        (
+            "two textures",
+            vec![
+                texel_by_diffuse,
+                textured(same(D3DTOP_MODULATE, by_current)),
+            ],
+            8,
+        ),
+        (
+            "doubled",
+            vec![textured(same(D3DTOP_MODULATE2X, by_diffuse))],
+            4,
+        ),
+        (
+            "blend of constants",
+            vec![same(
+                D3DTOP_BLENDDIFFUSEALPHA,
+                [D3DTA_TFACTOR, D3DTA_SPECULAR, 0],
+            )],
+            0,
+        ),
+    ] {
+        let mut key = cascade([]);
+        key.stages[..stages.len()].copy_from_slice(&stages);
+        let mut emitter = Emitter::new();
+        let stage = emitter.fixed_pixel(&key, VariantKey::default());
+        let module = Module::new(stage.expect("a stage").bytes());
+        let body = module.body();
+        let calls = body.iter().filter(|line| line.contains("saturate"));
+        assert_eq!(calls.count(), limits, "{name}");
     }
 }
 

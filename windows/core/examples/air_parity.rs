@@ -52,6 +52,8 @@ mod emit;
 mod fixed;
 #[path = "air_parity/gpu.rs"]
 mod gpu;
+#[path = "../src/dxso/air/tests/limits.rs"]
+mod limits;
 #[path = "air_parity/metal.rs"]
 mod metal;
 #[path = "air_parity/native.rs"]
