@@ -996,7 +996,6 @@ fn the_stored_file_loads_with_its_keys() {
     );
 }
 
-/// The file names no language: what it holds is emitted in either.
 /// A stored pixel shader is one for a single sample, and its variant for several has its own key.
 #[test]
 fn the_stored_file_takes_variants_for_several_samples() {
@@ -1035,6 +1034,7 @@ fn several_samples(variant: VariantKey) -> VariantKey {
     }
 }
 
+/// The file names no language: what it holds is emitted in either.
 #[test]
 fn both_languages_emit_the_stored_file() {
     let mut air = Emitter::new();
