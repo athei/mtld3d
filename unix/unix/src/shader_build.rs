@@ -4,6 +4,9 @@
 //! through here, so a refusal is handled and logged in one way. Both
 //! functions hand back which form was built; the callers count it.
 
+#[cfg(test)]
+pub mod unbuildable;
+
 use log::error;
 use mtld3d_core::{
     async_compile::bodies::BodyTable,
@@ -224,9 +227,6 @@ pub const fn record_identity(reference: ShaderRecordRef) -> PairShaderId {
         hash: reference.key(),
     }
 }
-
-#[cfg(test)]
-pub mod unbuildable;
 
 #[cfg(test)]
 mod tests;

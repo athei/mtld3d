@@ -14,9 +14,8 @@ const HASH_BYTES: usize = 32;
 /// Metal reads the function list for a library, and that stays whole. For a
 /// pipeline it needs the bitcode, which has no valid wrapper any more. Metal
 /// itself finds that, before it asks the compiler of a GPU, with the API
-/// validation and without it. A mismatch between two stages, or between a
-/// stage and the attachments, does not serve: the drivers check those, and
-/// that of a virtual Mac does not.
+/// validation and without it. A mismatch between two stages does not serve:
+/// the driver checks that, and the one of a virtual Mac does not.
 ///
 /// The hashes change too. Metal finds compiled code by the one in the file,
 /// and the body table a library by the other.
