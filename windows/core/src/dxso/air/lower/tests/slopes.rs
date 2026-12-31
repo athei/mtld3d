@@ -622,8 +622,11 @@ fn what_gradients_do_not_express_stays_implicit() {
     }
 }
 
+/// Instructions to add to a shader.
+type Code = fn(Program) -> Program;
+
 /// Code that ends some pixels of a quad.
-const KILLS: [(&str, fn(Program) -> Program); 3] = [
+const KILLS: [(&str, Code); 3] = [
     ("an input", |program| {
         let sum = [v(1).lane(0), c(4).lane(0)];
         program
