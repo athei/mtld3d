@@ -17,8 +17,10 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 #   infinity and for zero times infinity; the devices follow neither.
 # - The depth, the alpha test, the fog, the shade mode or the sample mask, which
 #   a D3D9 device has outside the shader.
-# - A shader D3D9 refuses. The others with such shaders go through without a
-#   look at them; these fail, as they count pixels or read them one by one.
+# - A shader D3D9 refuses, in a test that is about the emitter alone: `forms`
+#   and `slopes` compare the forms of an instruction and what the emitter makes
+#   of a slope, in shaders that break the limits of D3D9 throughout. The other
+#   tests name each refusal they expect.
 # - A difference of Metal or of the emitters from D3D9, which is not there on a
 #   device of D3D9, or one the table in `reference/exceptions.rs` names.
 #
@@ -32,10 +34,11 @@ test(/^dxso::air::/)
 - test(/::an_overflow_(is_a_number_that_later_products_keep_finite|stays_infinite_on_request)$/)
 - test(/::scalar_opcodes_are_finite_for_every_finite_operand$/)
 - test(/::products::(a_modified_factor_can_still_be_infinite|other_products_keep_their_value_with_the_option)$/)
+- test(/::products::lrp_keeps_both_ends_with_the_option$/)
 - test(/::products::(the_products_inside_other_opcodes_follow_the_option|zero_times_infinity_and_nan_is_zero_with_the_option)$/)
 - test(/::(cnd_can_choose_an_infinite_number|cnd_chooses_an_infinite_product|logp_splits_every_number)$/)
 - test(/::(outputs_and_the_predicate_merge_like_registers|the_last_colour_of_pixel_model_1_is_limited)$/)
-- test(/::the_variant_works_on_the_first_temporary$/)
+- test(/::(a_coordinate_divided_by_zero_is_one|the_variant_works_on_the_first_temporary)$/)
 - test(/::variants::(a_shader_writes_the_depth_only_where_there_is_one|flat_shading_takes_the_colour_of_one_vertex)$/)
 - test(/::variants::(the_alpha_test_compares_with_the_reference|the_sample_mask_covers_the_samples_it_names)$/)
 - test(/::flow::(a_break_keeps_the_values_of_its_round|a_loop_carries_every_lane_its_body_can_write)$/)

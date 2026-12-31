@@ -10,8 +10,9 @@ name: air-windows
 # A test fails where both devices agree with each other and not with it. Where
 # they differ, or where the project decided otherwise, `reference/exceptions.rs`
 # names the case. The devices come with Windows: nothing of them is downloaded
-# or kept. An image without the reference rasterizer gets a warning, and the
-# run says only whether WARP takes the shaders.
+# or kept. Without the reference rasterizer nothing can be compared, so the run
+# fails. It also fails when the devices judged fewer draws than usual, as a
+# broken device or a broken comparison would find no difference either.
 #
 # This must not become a required check. It runs only for changes of the paths
 # below, and a pull request without one would wait for it forever.
@@ -19,12 +20,14 @@ on:
   pull_request:
     paths: &paths
       - .github/workflows/air-windows.yml
-      - windows/.cargo/config.toml
-      - windows/.config/nextest.toml
+      - .github/workflows/ci.yml
+      - Makefile
+      - unix/shared/**
+      - windows/.cargo/**
+      - windows/.config/**
       - windows/Cargo.lock
-      - windows/core/Cargo.toml
-      - windows/core/src/dxso.rs
-      - windows/core/src/dxso/**
+      - windows/Cargo.toml
+      - windows/core/**
       - windows/types/**
   push:
     branches: [main]
@@ -72,19 +75,47 @@ jobs:
         working-directory: windows
         run: cargo "+$RUST_STABLE" nextest run --no-run -p mtld3d-core --lib --target x86_64-pc-windows-msvc
       - name: Draw
+        id: draw
         working-directory: windows
         run: cargo "+$RUST_STABLE" nextest run --profile direct3d -p mtld3d-core --lib --target x86_64-pc-windows-msvc
-      # One line per reason, without the number of the instruction.
-      - name: What was not drawn
-        if: ${{ !cancelled() }}
+      # Raise the number with the tests. A run that falls short has lost a device,
+      # a comparison or many shaders.
+      - name: Enough was judged
+        if: ${{ steps.draw.outcome == 'success' }}
+        env:
+          LEAST: 1570
+        run: |
+          judged=$(grep -c 'COMPARED: ' windows/target/nextest/direct3d/results.xml || true)
+          echo "$judged draws judged"
+          if [ "$judged" -lt "$LEAST" ]; then
+            echo "::error::the devices judged $judged draws, fewer than $LEAST"
+            exit 1
+          fi
+      # One line per reason, and the tests whose draws the devices differ in most.
+      - name: What was not judged
+        if: ${{ !cancelled() && steps.draw.outcome != 'skipped' }}
         run: |
           results=windows/target/nextest/direct3d/results.xml
-          grep -m1 -o '::warning::.*' "$results" || true
+          if [ ! -f "$results" ]; then
+            echo 'No results: the tests did not start.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          missing=$(grep -m1 -o 'this Windows has no reference rasterizer.*' "$results" || true)
+          if [ -n "$missing" ]; then
+            echo "::error::$missing"
+          fi
           {
-            echo '### Shaders the devices did not draw'
+            echo '### Draws the devices left out'
             echo '```'
-            grep -oE 'NOT (DRAWN|MEASURED): .*' "$results" |
-              sed -E 's/instruction -?[0-9]+: //g' | sort | uniq -c | sort -rn | cut -c1-200 | sed -n 1,60p
+            grep -o 'NOT DRAWN: .*' "$results" | sort | uniq -c | sort -rn || true
             echo '```'
-            echo "$(grep -c 'NOT JUDGED: ' "$results") draws of the tests were not judged at all."
+            echo "$(grep -c 'NOT JUDGED: ' "$results" || true) draws have no number that was judged."
+            echo '### Numbers WARP and the reference rasterizer differ in'
+            echo '```'
+            awk '
+              /<testcase / { sub(/.*<testcase name="/, ""); sub(/".*/, ""); test = $0 }
+              /DIFFERENT: / { sub(/.*DIFFERENT: /, ""); different[test] += $1; all[test] += $3 }
+              END { for (test in all) print different[test], "of", all[test], test }
+            ' "$results" | sort -rn | sed -n 1,40p
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

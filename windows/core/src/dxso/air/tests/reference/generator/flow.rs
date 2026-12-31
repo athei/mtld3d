@@ -204,6 +204,8 @@ impl Writer<'_> {
             0..2 if has_flow && self.depth < 3 => self.branch(),
             2..4 if has_flow && self.loops < most_loops => self.repeat(),
             4 if can_call && self.depth < 3 => self.call(),
+            // A subroutine is short and seldom called, so a call in one needs a higher chance.
+            14..18 if can_call && !is_main && self.depth < 3 => self.call(),
             5..8 if is_pixel || self.profile == Profile::Vs3 => self.sample(),
             8..10 if self.profile.has_predicate() => self.set_predicate(),
             10..12 if !is_pixel => self.set_address(),
