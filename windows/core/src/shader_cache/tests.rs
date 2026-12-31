@@ -997,9 +997,7 @@ fn the_stored_file_loads_with_its_keys() {
 }
 
 /// The file names no language: what it holds is emitted in either.
-/// Every stored pixel shader is one for a single sample per pixel, the only kind of its time.
-///
-/// Beside it the file takes the variant for several samples, under a key of its own.
+/// A stored pixel shader is one for a single sample, and its variant for several has its own key.
 #[test]
 fn the_stored_file_takes_variants_for_several_samples() {
     let records = read_records(STORED_FILE);
