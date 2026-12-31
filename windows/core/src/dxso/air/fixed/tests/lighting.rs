@@ -165,6 +165,39 @@ fn a_point_light_fades_with_distance() {
     }
 }
 
+/// A light reaches a vertex as far away as its range, and none beyond it.
+///
+/// The twin compares the root the GPU computes, which can be a last bit above
+/// the distance, so only AIR is looked at.
+#[test]
+fn a_light_reaches_the_end_of_its_range() {
+    let mut inputs = facing_vertex();
+    let key = lit(FfVsFlags::empty(), &[Kind::Point]);
+    for halves in 1_u8..=64 {
+        let distance = f32::from(halves) / 2.0;
+        let position = [0.0, 0.0, 5.0 - distance];
+        for (range, part) in [
+            (distance, 1.0),
+            (distance.next_down(), 0.0),
+            (f32::MAX, 1.0),
+            (f32::INFINITY, 1.0),
+            (0.0, 0.0),
+            (-distance, 0.0),
+        ] {
+            let light = Light {
+                position,
+                range,
+                ambient: [1.0, 0.5, 0.25],
+                ..NO_LIGHT
+            };
+            light.set(&mut inputs, 0);
+            let color = Vertex::of(&key, &inputs).get("color0");
+            let name = format!("a light at {distance} up to {range}");
+            assert_close(&name, color, [part, 0.5 * part, 0.25 * part, 0.25]);
+        }
+    }
+}
+
 /// The direction to a point light is a unit vector whatever its distance.
 #[test]
 fn a_point_light_counts_by_its_angle() {

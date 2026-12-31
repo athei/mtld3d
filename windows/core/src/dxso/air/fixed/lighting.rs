@@ -36,6 +36,9 @@ const LIGHT_SPECULAR: u16 = 5;
 /// The smallest attenuation, for a light whose own is zero.
 const DARKEST: f32 = 1e-30;
 
+/// The longest range of a light in D3D9, the largest number with a finite square.
+const LONGEST_RANGE: f32 = 1.844_674_3e19;
+
 /// The most that arrives of a highlight.
 ///
 /// Eight of them add up to a finite number for light colours up to four, and
@@ -216,7 +219,12 @@ impl Vertex<'_> {
         let sum = builder.call(Intrinsic::MulAdd, &[quadratic, square, sum]);
         let sum = builder.call(Intrinsic::Max, &[sum, darkest]);
         let attenuation = builder.fdiv(one, sum);
-        let is_near = builder.fcmp(FloatCompare::LessEqual, distance, range);
+        // The root can be a last bit above the distance, which would put out a
+        // light at the end of its range.
+        let longest = builder.f32(LONGEST_RANGE);
+        let range = builder.call(Intrinsic::Clamp, &[range, zero, longest]);
+        let square_range = builder.fmul(range, range);
+        let is_near = builder.fcmp(FloatCompare::LessEqual, square, square_range);
         let attenuation = builder.select(is_near, attenuation, zero);
         if !is_spot {
             return (toward, attenuation);
