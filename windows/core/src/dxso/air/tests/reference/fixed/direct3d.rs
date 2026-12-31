@@ -32,7 +32,7 @@ use super::{
         judge_vertex, of_vertex,
     },
     pixel::{self, Flags, Operation, Stage, StageFlags, Texture},
-    vertex::{self, Elements, Layout, STAGES, Vertex},
+    vertex::{self, Elements, Layout, Matrix, STAGES, Vertex},
 };
 use crate::dxso::{DeclUsage, air::Emitter};
 
@@ -243,7 +243,9 @@ pub fn judge_pixels(
 ///
 /// WARP brightens a spot light inside its inner cone, so there is none. It also
 /// swaps the view and the world for the normal of an indexed vertex, where the
-/// view only moves. A set the vertex lacks gives way to one it has.
+/// view only moves. The renderer does not invert the matrices of a blended
+/// normal, so they only turn and move. A set the vertex lacks gives way to one
+/// it has.
 pub fn drawable_vertex(mut state: vertex::State, layout: &Layout) -> vertex::State {
     let side = number(TILE);
     state.viewport = [0.0, 0.0, side, side];
@@ -251,6 +253,12 @@ pub fn drawable_vertex(mut state: vertex::State, layout: &Layout) -> vertex::Sta
         let place = state.view[3];
         state.view = vertex::IDENTITY;
         state.view[3] = place;
+    }
+    if state.blend.is_some() {
+        state.view = rigid(state.view);
+        for world in &mut state.world {
+            *world = rigid(*world);
+        }
     }
     for light in state
         .lighting
@@ -266,6 +274,32 @@ pub fn drawable_vertex(mut state: vertex::State, layout: &Layout) -> vertex::Sta
         }
     }
     state
+}
+
+/// The matrix with a turn in its upper block, made from the first two lines.
+fn rigid(matrix: Matrix) -> Matrix {
+    let along = |a: [f32; 3], b: [f32; 3]| a[0].mul_add(b[0], a[1].mul_add(b[1], a[2] * b[2]));
+    let unit = |line: [f32; 3]| {
+        let length = along(line, line).sqrt();
+        (length > 1e-3).then(|| line.map(|lane| lane / length))
+    };
+    let line = |index: usize| std::array::from_fn(|lane| matrix[index][lane]);
+    let turn = unit(line(0)).and_then(|first| {
+        let second: [f32; 3] = line(1);
+        let shared = along(first, second);
+        let second = unit(std::array::from_fn(|lane| {
+            shared.mul_add(-first[lane], second[lane])
+        }))?;
+        let third = [(1, 2), (2, 0), (0, 1)]
+            .map(|(a, b)| first[a].mul_add(second[b], -(first[b] * second[a])));
+        Some([first, second, third])
+    });
+    let mut result = vertex::IDENTITY;
+    for (to, from) in result.iter_mut().zip(turn.into_iter().flatten()) {
+        to[..3].copy_from_slice(&from);
+    }
+    result[3] = matrix[3];
+    result
 }
 
 /// A vertex as both devices take it, and its colours as a `D3DCOLOR`.

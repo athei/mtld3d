@@ -351,7 +351,8 @@ pub const TABLE: [Exception; 55] = [
         Reach::Nothing,
         "D3D9 takes a normal through the transposed inverse of each matrix it is blended by, \
          and so do both devices. The renderer takes it through the upper block of the matrix, \
-         which is the same for a rotation, to save the inverses in the shader.",
+         which is the same for a rotation. The inverses cost 7 to 20 % of the GPU time of a \
+         draw with four bones. The devices draw bones that only turn and move.",
     ),
     Exception::new(
         "view-of-an-indexed-normal",

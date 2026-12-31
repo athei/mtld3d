@@ -1019,6 +1019,11 @@ fn a_cascade_keeps_the_samples_where_it_limits_colors() {
         let reads = ProgramReads::fixed_function(0, limits_colors);
         let narrowed = reads.narrow_ps_variant(several);
         assert_eq!(narrowed.multisampled, u8::from(limits_colors));
+        let flat = reads.narrow_ps_variant(VariantKey {
+            flags: VariantFlags::FLAT_SHADE,
+            ..several
+        });
+        assert_eq!(flat.multisampled, 0);
         let one = reads.narrow_ps_variant(VariantKey::DEFAULT);
         assert_eq!(one.multisampled, 0);
     }

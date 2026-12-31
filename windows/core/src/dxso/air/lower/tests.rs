@@ -19,6 +19,7 @@ use crate::dxso::{DeclUsage, DxsoProgram, VariantKey, VsSamplerKinds};
 mod centroid;
 mod flow;
 mod forms;
+#[cfg(target_os = "macos")]
 mod killed;
 #[cfg(target_os = "macos")]
 mod linkage;

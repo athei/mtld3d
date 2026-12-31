@@ -3,7 +3,7 @@
 use mtld3d_types::{
     D3DTA_COMPLEMENT, D3DTA_CONSTANT, D3DTA_CURRENT, D3DTA_DIFFUSE, D3DTA_SPECULAR, D3DTA_TEMP,
     D3DTA_TEXTURE, D3DTA_TFACTOR, D3DTOP_BLENDCURRENTALPHA, D3DTOP_BLENDDIFFUSEALPHA,
-    D3DTOP_DISABLE, D3DTOP_LERP, D3DTOP_MODULATE, D3DTOP_SELECTARG1,
+    D3DTOP_BUMPENVMAP, D3DTOP_DISABLE, D3DTOP_LERP, D3DTOP_MODULATE, D3DTOP_SELECTARG1,
 };
 
 use super::{
@@ -89,6 +89,24 @@ fn a_stage_limits_what_it_makes_of_a_color_outside_the_triangle() {
         (
             "second stage",
             vec![select(D3DTA_TFACTOR), select(D3DTA_DIFFUSE)],
+        ),
+        (
+            "behind a bump environment",
+            vec![
+                select(D3DTA_TFACTOR),
+                textured(stage(
+                    D3DTOP_BUMPENVMAP,
+                    constants,
+                    D3DTOP_DISABLE,
+                    constants,
+                )),
+                textured(stage(
+                    D3DTOP_SELECTARG1,
+                    [D3DTA_TEXTURE, D3DTA_CURRENT, D3DTA_CURRENT],
+                    D3DTOP_SELECTARG1,
+                    [D3DTA_DIFFUSE, D3DTA_CURRENT, D3DTA_CURRENT],
+                )),
+            ],
         ),
     ] {
         let mut key = cascade([]);

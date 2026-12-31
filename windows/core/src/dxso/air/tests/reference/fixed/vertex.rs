@@ -14,7 +14,6 @@ use mtld3d_types::{
 };
 
 use super::super::{
-    super::scene::IS_MICROSOFT,
     epilogue::fog_at,
     number::{Number, Row, Truth, Vector, dot, each, length, normalize, row, scale, vector, xyz},
 };
@@ -386,12 +385,9 @@ fn place(state: &State, layout: &Layout, vertex: &Vertex) -> Placed {
 
 /// The part of a bone in the normal of a blended vertex, before its weight.
 ///
-/// The renderer keeps to the upper block of the matrix, which is a line of
-/// the table of exceptions.
+/// The renderer keeps to the upper block of the matrix, where D3D9 has its
+/// transposed inverse. The table of exceptions has a line for it.
 fn blended_normal(world: &Matrix, view: &Matrix, normal: Vector) -> Vector {
-    if IS_MICROSOFT {
-        return inverse_normal(world, view, normal);
-    }
     xyz(transform(transform(normal, world), view))
 }
 

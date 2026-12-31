@@ -89,7 +89,8 @@ impl Varyings {
 /// A value is that of a place the triangle covers and never leaves the range
 /// of its corners. If it covers every sample, that place is the centre, as
 /// `air.centroid` has it too. Metal takes much longer for the other places,
-/// so only the pixels of an edge ask for one.
+/// so only the pixels of an edge ask for one. An input Metal itself has at the
+/// centroid would have another slope behind a discard than ahead of it.
 ///
 /// The arguments of the function end here.
 pub fn pull_covered<'a>(

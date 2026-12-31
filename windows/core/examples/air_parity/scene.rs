@@ -175,14 +175,26 @@ impl Inputs {
         }
     }
 
-    /// Give the attributes the ranges their formats have in a fixed-function draw.
+    /// Give the attributes and the lights the ranges they have in a fixed-function draw.
     ///
     /// Colours lie between zero and one and a matrix index is no small number.
     /// The MSL emitter lets a colour outside that range through, which
-    /// D3D9 does not.
+    /// D3D9 does not. The falloff of a spot light is above zero, as the
+    /// renderer uploads it.
     pub fn fit_vertex_format(&mut self) {
         const COLORS: std::ops::Range<usize> = 8..16;
         const INDICES: std::ops::Range<usize> = 52..56;
+        /// The first row with a falloff, in its last lane, and the rows of a light.
+        const FALLOFF: usize = LEAD + 16;
+        const LIGHT: usize = 6;
+        const LIGHTS: usize = 8;
+        for row in self.constants[FALLOFF..]
+            .iter_mut()
+            .step_by(LIGHT)
+            .take(LIGHTS)
+        {
+            row[3] = row[3].max(1e-6);
+        }
         for vertex in self.attributes.chunks_mut(VERTEX_FLOATS) {
             for color in &mut vertex[COLORS] {
                 *color = color.abs().fract();

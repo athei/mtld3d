@@ -1142,9 +1142,9 @@ rasterizer and DXVK do so. wined3d turns the operation into
 `SELECTARG1(CURRENT)` (`is_invalid_op`) and goes on. Only an argument the
 operation reads counts. The blends by the texture alpha above do not end the
 cascade, and neither does an alpha operation that names the texture, which
-selects CURRENT. The
-rule is part of the canonical shader key (`FfPsKey::active_stages`), so both
-emitters follow it. No row of test_texture_blending has such a stage.
+selects CURRENT. The rule is part of the canonical shader key
+(`FfPsKey::active_stages`), so both emitters follow it. No row of
+test_texture_blending has such a stage.
 
 ## Fixed-function bump-environment mapping
 

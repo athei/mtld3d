@@ -537,6 +537,45 @@ fn a_uniform_condition_changes_nothing() {
     }
 }
 
+/// A coordinate whose last lane alone varies names the finest level only for a flat texture.
+///
+/// A cube and a volume read that lane, so their level stays implicit.
+#[test]
+fn a_coordinate_that_varies_in_its_last_lane_keeps_its_level() {
+    let program = start()
+        .op(MOV, r(2).all(), &[c(1).read()])
+        .op(MOV, r(2).write(0b0100), &[v(1).read()])
+        .op(MOV, r(0).all(), &[c(0).read()])
+        .bare(IFC | LESS, &VARYING)
+        .op(TEXLD, r(0).all(), &[r(2).read(), s(0).read()])
+        .bare(ENDIF, &[])
+        .op(MOV, oc(0).all(), &[r(0).read()])
+        .parse();
+    let flat = VariantKey::default();
+    let cube = VariantKey {
+        cube_sampler_mask: 1,
+        ..flat
+    };
+    let volume = VariantKey {
+        volume_sampler_mask: 1,
+        ..flat
+    };
+    for (name, variant, is_finest) in [
+        ("flat", flat, true),
+        ("cube", cube, false),
+        ("volume", volume, false),
+    ] {
+        let mut emitter = Emitter::new();
+        let module = emitter.pixel(&program, variant).expect("AIR");
+        let body = Module::new(module.bytes()).body();
+        let mut lines = body.iter();
+        let sample = lines.find(|line| line.contains("air.sample"));
+        let sample = sample.expect("a sample");
+        let has_level = sample.contains(", true, 0.0, 0.0, 0)");
+        assert_eq!(has_level, is_finest, "{name}: {sample}");
+    }
+}
+
 /// Metal's gradients give another level than a bias, a cube or a volume has.
 #[test]
 fn what_gradients_do_not_express_stays_implicit() {

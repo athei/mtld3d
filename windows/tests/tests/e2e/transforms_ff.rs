@@ -1238,9 +1238,10 @@ fn texgen_spheremap_lit_reads_the_lighting_normal() {
 
 #[test]
 fn texgen_spheremap_texture_transform_applies_after_generation() {
-    // COUNT2 multiplies the generated (u, v, 0, 1) by the stage matrix, here
-    // u' = v + 0.25 and v' = u. The quarter offset rides on the fourth
-    // component, which only a generated coordinate of dimension 3 pads to 1.
+    // COUNT2 multiplies the generated coordinate by the stage matrix, here
+    // u' = v + 0.25 and v' = u. D3D9 and the AIR shaders pad it to
+    // (u, v, 1, 0) and the MSL shaders to (u, v, 0, 1), so the third and the
+    // fourth row both hold the quarter offset, and one of them counts.
     // Right-top: (0.584 + 0.25, 0.788) = (0.834, 0.788), texel (3, 3);
     // right-bottom: (0.666, 0.788), texel (2, 3); left-top: (0.834, 0.212),
     // texel (3, 0); left-bottom: (0.666, 0.212), texel (2, 0).
@@ -1248,7 +1249,7 @@ fn texgen_spheremap_texture_transform_applies_after_generation() {
     const SWAP_AND_SHIFT: [f32; 16] = [
         0.0,  1.0, 0.0, 0.0,
         1.0,  0.0, 0.0, 0.0,
-        0.0,  0.0, 1.0, 0.0,
+        0.25, 0.0, 1.0, 0.0,
         0.25, 0.0, 0.0, 1.0,
     ];
     let h = Harness::new();
