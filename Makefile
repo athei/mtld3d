@@ -2797,18 +2797,18 @@ clean-bench-ab:
 # The host emitter benchmark (NOT part of `make test` either):
 # `windows/core/examples/emit_corpus.rs` times DXSO parsing and MSL emission
 # and totals the size of the MSL, which is what Metal's compile time and so a
-# first-use stutter grows with. It measures MSL only, not AIR. It always runs a synthetic fixed-function
-# corpus and a synthetic SM1-SM3 one; BENCH_CORPUS (above) adds each named
-# `mtld3d_shaders.bin`, whose records hold what their shaders are emitted
-# from, as a corpus of its own, staged under the `host` directory's `corpus`.
-# Game caches stay out of the tree, so this is how their shaders get measured.
-# Like `test-unit` it builds for this machine's own arch and needs no install
-# and no Wine; like `bench` it builds with the production profile unless PROD=0 asks for `release`. The
-# table goes to stdout, and each corpus writes `bench-host_emit_<corpus>.metrics`
-# into the `host` directory under LOG_DIR (default `.codex/evidence/bench`),
-# apart from the files `make bench` writes and deletes. `bench-host-build`
-# builds the benchmark without running it, which is how `make bench-ab` gets
-# each leg's own.
+# first-use stutter grows with. It measures MSL only, not AIR. It always runs a
+# synthetic fixed-function corpus and a synthetic SM1-SM3 one; BENCH_CORPUS
+# (above) adds each named `mtld3d_shaders.bin`, whose records hold what their
+# shaders are emitted from, as a corpus of its own, staged under the `host`
+# directory's `corpus`. Game caches stay out of the tree, so this is how their
+# shaders get measured. Like `test-unit` it builds for this machine's own arch
+# and needs no install and no Wine; like `bench` it builds with the production
+# profile unless PROD=0 asks for `release`. The table goes to stdout, and each
+# corpus writes `bench-host_emit_<corpus>.metrics` into the `host` directory
+# under LOG_DIR (default `.codex/evidence/bench`), apart from the files `make
+# bench` writes and deletes. `bench-host-build` builds the benchmark without
+# running it, which is how `make bench-ab` gets each leg's own.
 BENCH_HOST_DIR := $(BENCH_DIR)/host
 # The benchmark `bench-host-build` builds in the checkout $(1).
 BENCH_HOST_EXE = $(1)/windows/target/$(UNIX_NATIVE_TARGET)/$(PROFILE)/examples/emit_corpus
