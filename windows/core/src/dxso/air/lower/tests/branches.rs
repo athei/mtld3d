@@ -1,10 +1,14 @@
 //! Samples of an input in code only some pixels of a quad run, for every device.
 //!
 //! D3D9 permits them there and does not say which level they have. WARP and the
-//! project take that of the whole quad. The coordinate changes by so much from
-//! pixel to pixel that no pixel reads the finest level of the texture then,
-//! which is what the reference rasterizer reads without the neighbours. It
-//! draws no part of these tests, see `slope-in-a-block` in the table.
+//! project take that of the whole quad. In some draws the coordinate changes so
+//! much from pixel to pixel that no pixel reads the finest level then, which is
+//! what the reference rasterizer reads without the neighbours. In others it is
+//! large and hardly changes, so a neighbour without it gives a coarse level in
+//! place of the finest. The reference rasterizer draws no part of these tests,
+//! see `slope-in-a-block` in the table.
+
+use std::ops::RangeInclusive;
 
 use super::{
     program::{
@@ -38,6 +42,33 @@ const CORNERS: [[f32; 2]; 6] = [
     [-1.0, -1.0],
     [1.0, -1.0],
     [1.0, 1.0],
+];
+
+/// A coordinate over the target, and the levels a pixel can read with it.
+struct Coordinate {
+    /// How much of [`CORNERS`] it has.
+    scale: f32,
+    middle: [f32; 2],
+    levels: RangeInclusive<usize>,
+}
+
+/// They hold outside the quads where the two triangles of the scene meet.
+const COORDINATES: [Coordinate; 3] = [
+    Coordinate {
+        scale: 6.0,
+        middle: [0.0; 2],
+        levels: 1..=2,
+    },
+    Coordinate {
+        scale: 16.0,
+        middle: [0.0; 2],
+        levels: 2..=2,
+    },
+    Coordinate {
+        scale: 0.05,
+        middle: [37.3125, 5.375],
+        levels: 0..=0,
+    },
 ];
 
 /// The code around a sample, which is its second argument.
@@ -126,11 +157,15 @@ fn level(texel: [f32; 4]) -> Option<usize> {
     })
 }
 
-/// Draw a shader with a coordinate of this scale and hold it against the interpreter.
-///
-/// The change from pixel to pixel is so large that every sample outside the
-/// quads where the two triangles meet reads the level `finest` or a coarser one.
-fn check(name: &str, program: &DxsoProgram, (scale, finest): (f32, usize)) {
+/// Draw a shader with this coordinate and hold it against the interpreter.
+fn check(name: &str, program: &DxsoProgram, coordinate: &Coordinate) {
+    /// What the scene adds to every coordinate.
+    const ADDED: f32 = 0.25;
+    let Coordinate {
+        scale,
+        middle,
+        levels,
+    } = coordinate;
     let mut split = 0;
     for seed in 1..4 {
         let mut inputs = Inputs::new(seed);
@@ -138,7 +173,9 @@ fn check(name: &str, program: &DxsoProgram, (scale, finest): (f32, usize)) {
         inputs.ints[3] = [2, 0, 0, 0];
         let vertices = inputs.attributes.chunks_mut(VERTEX_BYTES / 4);
         for (vertex, corner) in vertices.zip(CORNERS) {
-            vertex[16..18].copy_from_slice(&corner.map(|side| side * scale));
+            for ((lane, side), middle) in vertex[16..18].iter_mut().zip(corner).zip(middle) {
+                *lane = side.mul_add(*scale, middle - ADDED);
+            }
         }
         let variant = VariantKey::default();
         let pixels = scene::draw_pixel_in_hardware(&mut Emitter::new(), program, variant, &inputs);
@@ -153,8 +190,8 @@ fn check(name: &str, program: &DxsoProgram, (scale, finest): (f32, usize)) {
             }
             let read = level(texel);
             assert!(
-                read >= Some(finest),
-                "{name}, seed {seed}, pixel {at}: level {read:?} of {texel:?}, not {finest}"
+                read.is_some_and(|read| levels.contains(&read)),
+                "{name}, seed {seed}, pixel {at}: level {read:?} of {texel:?}, not {levels:?}"
             );
             let first = y * WIDTH + x;
             let is_whole = [0, 1, WIDTH, WIDTH + 1]
@@ -167,17 +204,14 @@ fn check(name: &str, program: &DxsoProgram, (scale, finest): (f32, usize)) {
     assert!(split > 200, "{name}: {split} samples in a split quad");
 }
 
-/// Scales of a coordinate, each with the finest level a pixel can read with it.
-const SCALES: [(f32, usize); 2] = [(6.0, 1), (16.0, 2)];
-
 #[test]
 fn a_sample_in_a_branch_has_the_level_of_the_whole_quad() {
     for model in [2, 3] {
         for (name, around) in AROUND {
             let program = around(start(model), &|program| sample(program, model));
             let program = program.op(MOV, oc(0).all(), &[r(0).read()]).parse();
-            for scale in SCALES {
-                check(&format!("{name}, model {model}"), &program, scale);
+            for coordinate in &COORDINATES {
+                check(&format!("{name}, model {model}"), &program, coordinate);
             }
         }
     }
@@ -192,8 +226,8 @@ fn a_sample_in_a_subroutine_has_the_level_of_the_whole_quad() {
                 .bare(RET, &[])
                 .bare(LABEL, &[label(0).read()]);
             let program = sample(program, model).bare(RET, &[]).parse();
-            for scale in SCALES {
-                check(&format!("{name}, model {model}"), &program, scale);
+            for coordinate in &COORDINATES {
+                check(&format!("{name}, model {model}"), &program, coordinate);
             }
         }
     }
