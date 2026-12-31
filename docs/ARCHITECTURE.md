@@ -1804,11 +1804,11 @@ shaders:   42 compiled in   12ms (FF:   4 VS   8 PS, SM1:   0 VS   0 PS, SM2:  1
   siblings alike, with the time of their builds. A pipeline whose AIR was
   refused includes the refused attempt and the build from MSL. The write to
   the shader cache is not in it, and neither is a pipeline that failed.
-- Which of the two times holds the cost depends on `shader.language`. The
-  library build compiles MSL source, but only loads AIR, which Metal compiles
-  to GPU code when it creates the pipeline.
+- Metal compiles to GPU code when it creates the pipeline, in either
+  `shader.language`. The library build compiles MSL source to AIR first, but
+  only loads AIR, so with `air` nearly all of the time is in the pipelines.
 - Both times are sums over the threads that built, not wall time, so with
-  several workers they exceed the time that passed.
+  several workers they can exceed the time that passed.
 - `N shaders shared a library` follows the pipelines when keys of the leading
   count were served by a library already built from the same body, and is
   left out at zero.
