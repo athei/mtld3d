@@ -127,12 +127,16 @@ pub fn compute(opcode: Opcode, sources: &[Row], rules: Rules) -> Option<Row> {
             [
                 power_of_two(whole),
                 value.fract(),
-                power_of_two(value),
+                power_of_two(value).partial(),
                 Number::ONE,
             ]
         }
-        Opcode::Exp | Opcode::ExpP => scalar(&power_of_two),
-        Opcode::Log | Opcode::LogP => scalar(&logarithm),
+        Opcode::Exp => scalar(&power_of_two),
+        Opcode::Log => scalar(&logarithm),
+        // The text allows an error of 2^-10. Both devices of Microsoft cut the
+        // mantissa to fifteen bits, and the project computes all of them.
+        Opcode::ExpP => scalar(&|value| power_of_two(value).partial()),
+        Opcode::LogP => scalar(&|value| logarithm(value).partial()),
         Opcode::Pow => [power(row(0)[0], row(1)[0]); 4],
         Opcode::SinCos => {
             // D3D9 defines the result for angles within half a turn.

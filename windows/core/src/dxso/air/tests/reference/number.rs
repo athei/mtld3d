@@ -133,6 +133,15 @@ impl Number {
         self.value.abs() + self.error
     }
 
+    /// The number as a device may give it that keeps fifteen bits of its mantissa.
+    pub fn partial(self) -> Self {
+        if self.value.is_finite() {
+            self.widened(self.value.abs() / 32768.0)
+        } else {
+            self
+        }
+    }
+
     /// The same number with `error` more to either side.
     pub const fn widened(self, error: f64) -> Self {
         Self::new(self.value, self.error + error)
