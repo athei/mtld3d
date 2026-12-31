@@ -137,11 +137,14 @@ fn a_shader_costs_what_its_length_says() {
 /// The limit is two and a half times what the MSL takes. Both take turns, and
 /// the shortest time of each counts. A busy machine can stretch every one of a
 /// few turns, so there are more until AIR is within the limit, which a pass
-/// that is too slow never is. `repeats` makes both take about as long: a
-/// shorter one would fit between two interruptions where the other never does.
+/// that is too slow never is. A pass that walks the function for every
+/// instruction takes over three seconds a turn, and twenty of those still end
+/// before the test runner stops the test and drops the times. `repeats` makes
+/// both take about as long: a shorter one would fit between two interruptions
+/// where the other never does.
 fn times_beyond_limit(repeats: usize, program: &DxsoProgram) -> Option<[Duration; 2]> {
     const FEWEST: usize = 5;
-    const MOST: usize = 50;
+    const MOST: usize = 20;
     let variant = VariantKey::default();
     let mut emitter = Emitter::new();
     let mut shortest = [Duration::MAX; 2];
