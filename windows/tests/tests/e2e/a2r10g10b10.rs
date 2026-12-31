@@ -53,6 +53,12 @@ fn a2r10g10b10_stretch_rect_targets() {
     super::packed10::stretch_rect_targets(D3DFMT_A2R10G10B10);
 }
 
+/// A target of the back buffer's size reads back exact words, at any `render.scale`.
+#[test]
+fn a2r10g10b10_back_buffer_sized_target() {
+    super::packed10::back_buffer_sized_target(D3DFMT_A2R10G10B10);
+}
+
 /// Queries agree with creation, with one level and the usage kept for AUTOGEN requests.
 #[test]
 fn a2r10g10b10_queries_and_noautogen() {

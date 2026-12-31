@@ -443,6 +443,53 @@ pub fn stretch_rect_targets(format: u32) {
     assert_uniform(&h, &from_eight, raw, "from an offscreen plain");
 }
 
+/// A target of the back buffer's size reads back exact words, at any `render.scale`.
+///
+/// A `render.scale` leg rasterizes only a target of exactly this size smaller,
+/// and resolves it back up for each of these reads.
+pub fn back_buffer_sized_target(format: u32) {
+    let h = Harness::new();
+    let (width, height) = h.dims();
+    let texture = |format, (width, height)| {
+        h.create_texture(
+            width,
+            height,
+            1,
+            D3DUSAGE_RENDERTARGET,
+            format,
+            D3DPOOL_DEFAULT,
+        )
+    };
+    let codes = [513, 17, 1022, 2];
+    let raw = packed_codes(format, codes);
+    let drawn = texture(format, (width, height));
+    let source = drawn.surface_level(0);
+    draw_codes(&h, &source, codes);
+    assert_uniform(&h, &source, raw, "GetRenderTargetData");
+    for size in [(width, height), (4, 4)] {
+        let copy = texture(format, size);
+        let copy = copy.surface_level(0);
+        assert_eq!(h.stretch_rect(&source, &copy, D3DTEXF_POINT), 0);
+        assert_uniform(&h, &copy, raw, "StretchRect");
+    }
+    let lock = drawn.lock_rect(0, D3DLOCK_READONLY);
+    assert_uniform_lock(&lock, (width, height), raw, "texture lock");
+    drop(lock);
+
+    let lockable = h.create_lockable_render_target(width, height, format);
+    draw_codes(&h, &lockable, codes);
+    let lock = lockable.lock_rect(D3DLOCK_READONLY);
+    assert_uniform_lock(&lock, (width, height), raw, "surface lock");
+    drop(lock);
+
+    // Codes that are exact in eight bits and in ten.
+    draw_codes(&h, &source, [1023, 0, 341, 1]);
+    let eight = texture(D3DFMT_A8R8G8B8, (width, height));
+    let eight = eight.surface_level(0);
+    assert_eq!(h.stretch_rect(&source, &eight, D3DTEXF_NONE), 0);
+    assert_uniform(&h, &eight, 0x55ff_0055, "to A8R8G8B8");
+}
+
 /// Queries agree with creation, with one level and the usage kept for AUTOGEN requests.
 pub fn queries_and_noautogen(format: u32) {
     let h = Harness::new();
@@ -529,8 +576,8 @@ pub fn queries_and_noautogen(format: u32) {
         assert_eq!(h.check_device_format_conversion(format, other), 0);
         assert_eq!(h.check_device_format_conversion(other, format), 0);
     }
-    // A2R10G10B10 is no windowed back buffer, so it answers no towards the
-    // display formats, although StretchRect converts the pair.
+    // Native drivers offer A2R10G10B10 as no windowed back buffer, so it answers
+    // no towards the display formats, although StretchRect converts the pair.
     let to_display = if format == D3DFMT_A2R10G10B10 {
         D3DERR_NOTAVAILABLE
     } else {
@@ -588,8 +635,14 @@ pub fn queries_and_noautogen(format: u32) {
             assert_eq!(h.clear_texture(0), 0);
         }
     }
+    autogen_targets(&h, format);
     for (pool, levels, usage) in [
         (D3DPOOL_DEFAULT, 2, D3DUSAGE_AUTOGENMIPMAP),
+        (
+            D3DPOOL_DEFAULT,
+            2,
+            D3DUSAGE_RENDERTARGET | D3DUSAGE_AUTOGENMIPMAP,
+        ),
         (D3DPOOL_MANAGED, 2, D3DUSAGE_AUTOGENMIPMAP),
         (D3DPOOL_SYSTEMMEM, 1, D3DUSAGE_AUTOGENMIPMAP),
         (D3DPOOL_SCRATCH, 1, D3DUSAGE_AUTOGENMIPMAP),
@@ -622,6 +675,34 @@ pub fn queries_and_noautogen(format: u32) {
             h.create_volume_texture([2, 2, 2], 1, D3DUSAGE_AUTOGENMIPMAP, format, pool),
             D3DERR_INVALIDCALL
         );
+    }
+}
+
+/// RENDERTARGET beside AUTOGENMIPMAP creates one level that keeps both usages and samples.
+fn autogen_targets(h: &Harness, format: u32) {
+    let usage = D3DUSAGE_RENDERTARGET | D3DUSAGE_AUTOGENMIPMAP;
+    let back_buffer = h.render_target(0);
+    let codes = [1023, 0, 341, 1];
+    let expected = 0x55ff_0055;
+    for levels in [0, 1] {
+        let texture = h.create_texture(4, 4, levels, usage, format, D3DPOOL_DEFAULT);
+        assert_eq!(texture.level_count(), 1);
+        assert_eq!(texture.level_desc(0).1.usage, usage);
+        draw_codes(h, &texture.surface_level(0), codes);
+        let cube = h.create_cube_texture_owned(4, levels, usage, format, D3DPOOL_DEFAULT);
+        assert_eq!(cube.level_count(), 1);
+        assert_eq!(cube.surface(0, 0).desc().1.usage, usage);
+        draw_codes(h, &cube.surface(0, 0), codes);
+        texture.generate_mip_sub_levels();
+        cube.generate_mip_sub_levels();
+        assert_eq!(h.set_render_target(0, &back_buffer), 0);
+        assert_eq!(h.clear_pixel_shader(), 0);
+        let sampled = sample(h, &texture, [0.5; 2]);
+        assert_pixel_approx(sampled, expected, 1, "drawn AUTOGEN texture");
+        assert_eq!(h.set_cube_texture(0, &cube), 0);
+        let sampled = sample_3d(h, [1.0, 0.0, 0.0]);
+        assert_pixel_approx(sampled, expected, 1, "drawn AUTOGEN cube");
+        assert_eq!(h.clear_texture(0), 0);
     }
 }
 
@@ -901,8 +982,13 @@ fn assert_uniform(h: &Harness, target: &Surface<'_>, expected: u32, what: &str) 
         h.create_offscreen_plain_surface(desc.width, desc.height, desc.format, D3DPOOL_SYSTEMMEM);
     assert_eq!(h.get_render_target_data_hr(target, &copy), 0, "{what}");
     let lock = copy.lock_rect(D3DLOCK_READONLY);
-    assert_eq!(lock.pitch(), i32::try_from(desc.width * 4).unwrap());
-    let words = lock.as_u32((desc.width * desc.height) as usize);
+    assert_uniform_lock(&lock, (desc.width, desc.height), expected, what);
+}
+
+/// Assert that every pixel of a whole-surface lock holds `expected`.
+fn assert_uniform_lock(lock: &LockedRect<'_>, size: (u32, u32), expected: u32, what: &str) {
+    assert_eq!(lock.pitch(), i32::try_from(size.0 * 4).unwrap());
+    let words = lock.as_u32((size.0 * size.1) as usize);
     let wrong = words.iter().position(|&word| word != expected);
     assert_eq!(
         wrong.map(|at| format!("{:#010x} at {at}", words[at])),

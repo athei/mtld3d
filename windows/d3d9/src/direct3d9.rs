@@ -439,9 +439,10 @@ const fn is_conversion_source(fmt: u32) -> bool {
 /// CheckDeviceFormatConversion(bb, display)`, so the two must never drift.
 ///
 /// A2R10G10B10 into a display format answers no, although `StretchRect`
-/// converts it. D3D9 has the format as a back buffer in fullscreen only, and
-/// it renders, so by the identity above the refusal has to come from this
-/// query. The copy keeps converting, so a title that does not ask loses nothing.
+/// converts it. Native drivers do not offer the format as a windowed back
+/// buffer, and it renders, so by the identity above the refusal has to come
+/// from this query. That is driver behaviour, not a rule D3D9 states. The copy
+/// keeps converting, so a title that does not ask loses nothing.
 const fn is_format_conversion_supported(src: u32, dst: u32) -> bool {
     if src == dst {
         return true;
@@ -1118,15 +1119,16 @@ extern "system" fn d3d9_check_device_type(
     // The backbuffer must be a colour surface THIS device renders into, and
     // presentable to the display format: in windowed mode via a supported
     // format conversion (the same predicate `CheckDeviceFormatConversion`
-    // answers with, so the two agree for every back-buffer format);
-    // in fullscreen it must match the display format's colour family directly.
+    // answers with, so the two agree for every back-buffer format); in
+    // fullscreen it must match the display format's colour family directly.
     // The runtime asserts `CheckDeviceType(windowed) ==
     // CheckDeviceFormat(RT, bb) && CheckDeviceFormatConversion(bb, display)`,
-    // so the renderable half is the render-target answer. Only a D3D9 back-buffer format is offered at
-    // all, so a title probing for its back buffer lands on one even where the
-    // device would render into a wider format. `CreateDevice` and `Reset`
-    // stay lenient and substitute the BGRA8 layer format for any format they
-    // are handed (`warn_unsupported_backbuffer_format`).
+    // so the renderable half is the render-target answer. Only a D3D9
+    // back-buffer format is offered at all, so a title probing for its back
+    // buffer lands on one even where the device would render into a wider
+    // format. `CreateDevice` and `Reset` stay lenient and substitute the BGRA8
+    // layer format for any format they are handed
+    // (`warn_unsupported_backbuffer_format`).
     let presentable = mtld3d_core::format::is_back_buffer_format(effective_bb, windowed != 0)
         && mtld3d_core::format::is_render_target_format(effective_bb)
         && if windowed != 0 {
