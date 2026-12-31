@@ -31,7 +31,7 @@ use objc2_metal::{
     MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
-use super::*;
+use super::{unbuildable::unbuildable, *};
 use crate::{handlers::destroy_resources_bulk, metal::handle::IntoRetained};
 
 /// Transforms `v0` by `c0..c3`, scales and offsets it, and transforms it by `c4..c7`.
@@ -165,17 +165,13 @@ const COLOR_PS: [u32; 5] = [
     0x0000_FFFF,
 ];
 
-/// `dcl_normal v0; mov oC0, v0` in `ps_3_0`: a varying only some vertex shaders write.
-const NORMAL_PS: [u32; 8] = [
-    0xFFFF_0300,
-    0x0200_001F,
-    0x8000_0003,
-    0x900F_0000,
-    0x0200_0001,
-    0x800F_0800,
-    0x90E4_0000,
-    0x0000_FFFF,
-];
+/// The position all vertex shaders here read.
+const POSITION: [VertexAttrDesc; 1] = [VertexAttrDesc {
+    attr_index: 0,
+    buffer_index: 0,
+    offset: 0,
+    format: VertexFormat::Float3,
+}];
 
 fn program(tokens: &[u32]) -> ShaderProgram {
     let parsed = mtld3d_core::dxso::parse(tokens).expect("a program");
@@ -194,14 +190,10 @@ fn vertex_input(tokens: &[u32]) -> ShaderInput<ShaderProgram> {
     }
 }
 
-/// `linked` is `VariantKey::linked_input_mask`: what the vertex shader is said to write.
-fn pixel_input(tokens: &[u32], linked: u8) -> ShaderInput<ShaderProgram> {
+fn pixel_input(tokens: &[u32]) -> ShaderInput<ShaderProgram> {
     ShaderInput::Pixel {
         program: program(tokens),
-        variant: VariantKey {
-            linked_input_mask: linked,
-            ..VariantKey::default()
-        },
+        variant: VariantKey::default(),
     }
 }
 
@@ -270,7 +262,15 @@ impl Gpu {
     ) -> MetalHandle<MTLFunctionKind> {
         let emitted = ShaderEmitter::new(language).emit(input).expect("code");
         assert_eq!(emitted.code.language(), language, "{:?}", emitted.refusal);
-        let built = self.build(input, &emitted);
+        self.function_of(input, &emitted)
+    }
+
+    fn function_of(
+        &self,
+        input: &ShaderInput<ShaderProgram>,
+        emitted: &Emitted,
+    ) -> MetalHandle<MTLFunctionKind> {
+        let built = self.build(input, emitted);
         assert_eq!((built.refusal, built.failure), (None, None));
         built.handles.expect("a library").func
     }
@@ -278,6 +278,15 @@ impl Gpu {
     /// Build the pipeline of two functions, of which `inputs` are the shaders.
     fn pipeline(
         &self,
+        functions: Functions,
+        inputs: Option<[&ShaderInput<ShaderProgram>; 2]>,
+    ) -> PairPipeline<MetalHandle<MTLRenderPipelineStateKind>> {
+        self.pipeline_with(&POSITION, functions, inputs)
+    }
+
+    fn pipeline_with(
+        &self,
+        vertex_attrs: &[VertexAttrDesc],
         functions: Functions,
         inputs: Option<[&ShaderInput<ShaderProgram>; 2]>,
     ) -> PairPipeline<MetalHandle<MTLRenderPipelineStateKind>> {
@@ -289,12 +298,7 @@ impl Gpu {
         let request = PipelineRequest {
             device: self.handle(),
             snapshot: &snapshot,
-            vertex_attrs: &[VertexAttrDesc {
-                attr_index: 0,
-                buffer_index: 0,
-                offset: 0,
-                format: VertexFormat::Float3,
-            }],
+            vertex_attrs,
             bodies: &self.bodies,
             vs: shader,
             ps: shader,
@@ -431,7 +435,7 @@ fn an_air_library_has_the_entry_point_and_the_label_of_its_body() {
     for input in [
         vertex_input(&TRANSFORM_VS),
         fixed_vertex_input(),
-        pixel_input(&COLOR_PS, 0),
+        pixel_input(&COLOR_PS),
     ] {
         let mut air = ShaderEmitter::new(ShaderLanguage::Air);
         let emitted = air.emit(&input).expect("AIR");
@@ -451,7 +455,7 @@ fn an_air_library_has_the_entry_point_and_the_label_of_its_body() {
 #[test]
 fn a_metallib_metal_refuses_is_built_from_msl() {
     let gpu = Gpu::new();
-    let input = pixel_input(&COLOR_PS, 0);
+    let input = pixel_input(&COLOR_PS);
     let refused = Emitted {
         code: ShaderCode::Air {
             bytes: b"MTLB, but nothing else of a library".to_vec(),
@@ -474,22 +478,20 @@ fn msl_metal_refuses_has_no_second_form() {
         code: ShaderCode::Msl("no such language".to_owned()),
         refusal: None,
     };
-    let built = gpu.build(&pixel_input(&COLOR_PS, 0), &refused);
+    let built = gpu.build(&pixel_input(&COLOR_PS), &refused);
     assert!(built.handles.is_none());
     assert!(built.failure.is_some_and(|reason| !reason.is_empty()));
     assert_eq!(built.refusal, None);
 }
 
-/// Metal refuses a pixel function that reads what the vertex function does not write.
-///
-/// The pixel function said to be linked with a normal stands for AIR Metal
-/// refuses in a pipeline; the shader named for it is the one without.
+/// Metal refuses the pair for its AIR pixel function, and the MSL form of that alone is built.
 #[test]
 fn a_refused_pipeline_keeps_its_air_vertex_function() {
     let gpu = Gpu::new();
     let vs = vertex_input(&TRANSFORM_VS);
-    let refused = gpu.function(&pixel_input(&NORMAL_PS, 1), ShaderLanguage::Air);
-    let ps = pixel_input(&NORMAL_PS, 0);
+    let ps = pixel_input(&COLOR_PS);
+    let emitted = ShaderEmitter::new(ShaderLanguage::Air).emit(&ps);
+    let refused = gpu.function_of(&ps, &unbuildable(emitted.expect("AIR")));
     for language in [ShaderLanguage::Air, ShaderLanguage::Msl] {
         let vs_fn = gpu.function(&vs, language);
         let built = gpu.pipeline([vs_fn, refused], Some([&vs, &ps]));
@@ -505,17 +507,18 @@ fn a_refused_pipeline_keeps_its_air_vertex_function() {
     }
 }
 
+/// Metal refuses a vertex function without the attribute it reads, whatever it is built from.
 #[test]
 fn a_pipeline_without_another_form_or_refused_in_both_is_no_fallback() {
     let gpu = Gpu::new();
     let vs = vertex_input(&TRANSFORM_VS);
-    let ps = pixel_input(&NORMAL_PS, 1);
+    let ps = pixel_input(&COLOR_PS);
     let functions = [
         gpu.function(&vs, ShaderLanguage::Air),
         gpu.function(&ps, ShaderLanguage::Air),
     ];
     for inputs in [None, Some([&vs, &ps])] {
-        let built = gpu.pipeline(functions, inputs);
+        let built = gpu.pipeline_with(&[], functions, inputs);
         assert!(built.pipeline.is_none() && !built.is_fallback());
         assert!(built.refusal.is_some_and(|reason| !reason.is_empty()));
         assert_eq!(built.failure.is_some(), inputs.is_some(), "the MSL reason");
@@ -665,7 +668,7 @@ fn triangles() -> Vec<f32> {
 #[test]
 fn a_vertex_shader_computes_one_position_in_both_languages() {
     let gpu = Gpu::new();
-    let ps = pixel_input(&COLOR_PS, 0);
+    let ps = pixel_input(&COLOR_PS);
     let languages = [ShaderLanguage::Air, ShaderLanguage::Msl];
     for vs in [
         vertex_input(&TRANSFORM_VS),

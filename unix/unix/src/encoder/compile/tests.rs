@@ -10,6 +10,7 @@ use mtld3d_core::{
 };
 
 use super::*;
+use crate::shader_build::unbuildable::unbuildable;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -366,23 +367,17 @@ fn program(tokens: &[u32]) -> ShaderProgram {
     }
 }
 
-/// `ps_3_0` that returns its normal, which `linked` says the vertex shader writes.
-fn normal_ps(linked: u8) -> ShaderInput<ShaderProgram> {
+/// `ps_3_0` that returns `c0`.
+fn color_ps() -> ShaderInput<ShaderProgram> {
     ShaderInput::Pixel {
         program: program(&[
             0xFFFF_0300,
-            0x0200_001F,
-            0x8000_0003,
-            0x900F_0000,
             0x0200_0001,
             0x800F_0800,
-            0x90E4_0000,
+            0xA0E4_0000,
             0x0000_FFFF,
         ]),
-        variant: VariantKey {
-            linked_input_mask: linked,
-            ..VariantKey::default()
-        },
+        variant: VariantKey::default(),
     }
 }
 
@@ -437,23 +432,55 @@ fn install(
     input: ShaderInput<ShaderProgram>,
     key: u64,
 ) -> MetalHandle<MTLFunctionKind> {
-    let reference = ShaderRecordRef::new(input.kind().expect("a shader model"), key);
-    let job = LibraryJob {
-        input,
+    let outcome = build(enc, emitter, input, key);
+    let reference = outcome.reference;
+    enc.install_library(outcome);
+    enc.lib_cache[&reference].func
+}
+
+/// As [`install`], with AIR for `input` that Metal refuses in every pipeline.
+fn install_unbuildable(
+    enc: &mut FrameEncoder,
+    emitter: &mut ShaderEmitter,
+    input: ShaderInput<ShaderProgram>,
+    key: u64,
+) -> MetalHandle<MTLFunctionKind> {
+    let air = unbuildable(emitter.emit(&input).expect("AIR"));
+    let mut outcome = build(enc, emitter, input, key);
+    let reference = outcome.reference;
+    let request = LibraryRequest {
+        device: enc.device_handle,
         reference,
+        bodies: &enc.bodies,
+    };
+    let no_msl = || Err("the library is AIR".to_owned());
+    let built = shader_build::stage_library(&request, &air, no_msl, &mut ShaderTimings::new());
+    assert!(built.handles.is_some(), "{:?}", built.refusal);
+    outcome.handles = built.handles;
+    enc.install_library(outcome);
+    enc.lib_cache[&reference].func
+}
+
+fn build(
+    enc: &FrameEncoder,
+    emitter: &mut ShaderEmitter,
+    input: ShaderInput<ShaderProgram>,
+    key: u64,
+) -> LibraryOutcome {
+    let job = LibraryJob {
+        reference: ShaderRecordRef::new(input.kind().expect("a shader model"), key),
+        input,
         device: enc.device_handle,
         persist: enc.cache_path.is_some(),
         cache_path: enc.cache_path.clone(),
     };
-    let outcome = build_library(job, &enc.bodies, emitter);
-    enc.install_library(outcome);
-    enc.lib_cache[&reference].func
+    build_library(job, &enc.bodies, emitter)
 }
 
 /// A pipeline built from MSL answers for the functions the draw names, and no key learns of MSL.
 ///
 /// The first library is of a shader the AIR emitter refuses. The pipeline is
-/// refused because its pixel function reads a normal no vertex shader writes.
+/// refused for its pixel function, of which Metal has a library but no code.
 /// The cache file gets the three shaders and the recipe of the pipeline, and
 /// the summary line the time of its build.
 #[test]
@@ -466,7 +493,7 @@ fn a_fallback_pipeline_is_cached_under_its_air_functions_counted_and_stored() {
         let mut emitter = ShaderEmitter::new(ShaderLanguage::Air);
         install(enc, &mut emitter, far_temporary_ps(), 1);
         let vs_fn = install(enc, &mut emitter, position_vs(), 2);
-        let ps_fn = install(enc, &mut emitter, normal_ps(1), 3);
+        let ps_fn = install_unbuildable(enc, &mut emitter, color_ps(), 3);
 
         let QueuedJob {
             job: CompileJob::Pipeline(mut job),
@@ -475,7 +502,7 @@ fn a_fallback_pipeline_is_cached_under_its_air_functions_counted_and_stored() {
         else {
             panic!("a pipeline job");
         };
-        let stored = [far_temporary_ps(), position_vs(), normal_ps(1)];
+        let stored = [far_temporary_ps(), position_vs(), color_ps()];
         let stored = stored.each_ref().map(stored_reference);
         job.device = enc.device_handle;
         job.persist = true;
@@ -498,7 +525,7 @@ fn a_fallback_pipeline_is_cached_under_its_air_functions_counted_and_stored() {
         }];
         job.identity.inputs = Some(Arc::new(StageInputs {
             vs: position_vs(),
-            ps: normal_ps(0),
+            ps: color_ps(),
         }));
         let key = pipeline_state::key_from_snapshot(&job.snapshot, &job.vertex_attrs);
         let libraries = enc.lib_cache.len();

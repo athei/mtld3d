@@ -226,4 +226,7 @@ pub const fn record_identity(reference: ShaderRecordRef) -> PairShaderId {
 }
 
 #[cfg(test)]
+pub mod unbuildable;
+
+#[cfg(test)]
 mod tests;
