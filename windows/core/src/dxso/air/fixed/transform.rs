@@ -165,6 +165,9 @@ impl Vertex<'_> {
     }
 
     /// The normal through the upper 3x3 blocks of the matrices of the vertex.
+    ///
+    /// D3D9 takes the inverse transpose of each, which is the same for a
+    /// rotation and costs GPU time in every blended vertex.
     fn blended_normal(&mut self, normal: &Vector) -> Vector {
         let mut sum = [self.builder.f32(0.0); 3];
         for bone in 0..self.key.vertex_blend_count {
@@ -184,7 +187,7 @@ impl Vertex<'_> {
     ///
     /// The whole matrix is inverted, since one with a projective column has
     /// another block than the inverse of its own. A matrix without an inverse
-    /// is used as it is.
+    /// leaves the normal as it is.
     fn inverse_normal(&mut self, normal: &Vector) -> Vector {
         let rows = [0, 1, 2, 3].map(|row| {
             let row = self.row(EYE_ROWS + row);
@@ -211,16 +214,15 @@ impl Vertex<'_> {
         ];
         let mut lane = 0;
         sources.map(|(row, minors, is_negative)| {
-            let column = [rows[0][lane], rows[1][lane], rows[2][lane]];
+            let own = normal[lane];
             lane += 1;
-            let plain = dot(self.builder, &column, normal);
             let cofactors = self.cofactors(row, minors);
             let mut inverse = dot(self.builder, &cofactors, normal);
             if is_negative {
                 inverse = self.builder.fneg(inverse);
             }
             let inverse = self.builder.fmul(inverse, reciprocal);
-            self.builder.select(has_inverse, inverse, plain)
+            self.builder.select(has_inverse, inverse, own)
         })
     }
 

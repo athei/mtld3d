@@ -24,7 +24,7 @@ const LIGHT_SIZE: u16 = 6;
 const LIGHT_POSITION: u16 = 0;
 /// The direction, then the falloff of the cone.
 const LIGHT_DIRECTION: u16 = 1;
-/// The diffuse colour, then the alpha of the specular one.
+/// The diffuse colour, then an alpha of the specular one that nothing reads.
 const LIGHT_DIFFUSE: u16 = 2;
 /// The ambient colour, then the offset of the cone.
 const LIGHT_AMBIENT: u16 = 3;
@@ -46,7 +46,7 @@ const BRIGHTEST: f32 = 1e37;
 struct Light {
     ambient: Vector,
     diffuse: Vector,
-    specular: Lanes,
+    specular: Vector,
 }
 
 /// What the light of the vertex depends on besides the light.
@@ -59,7 +59,7 @@ struct Surface {
 }
 
 impl Vertex<'_> {
-    /// The diffuse and the specular colour.
+    /// The diffuse and the specular colour, each with the alpha of its material.
     pub fn colors(&mut self, eye: &Lanes) -> [Lanes; 2] {
         let mut colors = self.vertex_colors();
         if !self.key.lighting_enabled() {
@@ -113,7 +113,7 @@ impl Vertex<'_> {
         let mut light = Light {
             ambient: self.vector_row(AMBIENT_ROW),
             diffuse: [zero; 3],
-            specular: [zero; 4],
+            specular: [zero; 3],
         };
         let mut active = self.key.light_active_mask;
         if active == 0 {
@@ -168,11 +168,9 @@ impl Vertex<'_> {
 
         let slope = dot(self.builder, normal, &toward);
         let builder = &mut *self.builder;
-        let diffuse_part = builder.call(Intrinsic::Saturate, &[slope]);
+        let diffuse_part = builder.call(Intrinsic::Max, &[slope, zero]);
         let diffuse_part = builder.fmul(attenuation, diffuse_part);
-        let row = self.row(first + LIGHT_DIFFUSE);
-        let [red, green, blue, specular_alpha] = split(self.builder, row);
-        let diffuse = [red, green, blue];
+        let diffuse = self.vector_row(first + LIGHT_DIFFUSE);
         accumulate(self.builder, &mut light.diffuse, diffuse_part, &diffuse);
         let Some((viewer, power)) = surface.highlight else {
             return;
@@ -196,8 +194,7 @@ impl Vertex<'_> {
         let highlight = builder.fmul(attenuation, highlight);
         let brightest = builder.f32(BRIGHTEST);
         let highlight = builder.call(Intrinsic::Min, &[highlight, brightest]);
-        let [red, green, blue] = self.vector_row(first + LIGHT_SPECULAR);
-        let specular = [red, green, blue, specular_alpha];
+        let specular = self.vector_row(first + LIGHT_SPECULAR);
         accumulate(self.builder, &mut light.specular, highlight, &specular);
     }
 

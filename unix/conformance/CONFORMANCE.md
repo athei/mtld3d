@@ -351,6 +351,44 @@ record. A knob, where one makes sense, is named with its default.
   logarithm in z and 1 in w, and so do the AIR shaders. The MSL shaders give
   the logarithm in every lane, which is what `vs_2_0` and later do on all of
   them.
+- **MSL transforms a normal by a matrix without an inverse.** WARP and the
+  reference rasterizer leave the normal of the vertex as it is where the world
+  matrix times the view has no inverse, and so do the AIR shaders, which count
+  a determinant of up to 1e-12 as none. The MSL shaders multiply the normal
+  with the matrix. The singular matrix of `lighting_test` gives one colour
+  either way.
+- **MSL limits `N.L` of each light to one.** WARP and the reference rasterizer
+  limit it below by zero alone, before the colour of the light, and limit the
+  sum of the lights at the end, and so do the AIR shaders. It shows with a
+  normal longer than one, which a world matrix that shrinks gives without
+  `D3DRS_NORMALIZENORMALS`.
+- **MSL lights the alpha of the specular colour.** WARP and the reference
+  rasterizer give the alpha of the specular material source, limited to 0 to
+  1, whatever light there is, and so do the AIR shaders. The MSL shaders
+  multiply it with the highlight and the alpha of the light's specular colour.
+- **A sphere map has three components in MSL.** WARP and the reference
+  rasterizer transform the coordinate of `D3DTSS_TCI_SPHEREMAP` as a set of two
+  components, `(x, y, 1, 0)`, and a projected one without a matrix is divided
+  by `y`; the AIR shaders do the same. The MSL shaders transform
+  `(x, y, 0, 1)`. Without a texture transform there is no difference, which is
+  what `test_generated_texcoords` draws. For a reflection of `(0, 0, 1)` the
+  equation divides zero by zero, as the MSL shaders do. The reference
+  rasterizer gives the centre, `(0.5, 0.5)`, and so do the AIR shaders; WARP
+  does for a vertex without a normal and no local viewer, and else has no
+  number.
+- **MSL reflects the direction from the eye without a local viewer.** With
+  `D3DRS_LOCALVIEWER = FALSE` WARP and the reference rasterizer give
+  `D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR` and `D3DTSS_TCI_SPHEREMAP` the
+  reflection of `(0, 0, 1)`, and so do the AIR shaders. The MSL shaders reflect
+  the direction to the vertex, as with a local viewer, which is the default and
+  what `test_generated_texcoords` draws.
+- **A blended normal goes through the matrices, not their inverses.** WARP and
+  the reference rasterizer transform the normal of a blended vertex by the
+  inverse transpose of each world matrix times the view, by the weights, and
+  leave it as it is for a matrix without an inverse. Both shader languages
+  multiply it with the 3x3 block of each matrix, which is the same for a
+  rotation. In the shader the inverses of 4x4 matrices add 8 % to the GPU time
+  of a lit vertex stage with two matrices, 12 % with three and 16 % with four.
 - **`IDirect3DTexture9::LockRect` serves a level of a DEFAULT-pool 2D texture
   created without `D3DUSAGE_DYNAMIC`**, which D3D9 rejects. The surface entry
   point, cube and volume locks still reject it. A game that streams into such

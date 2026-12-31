@@ -66,7 +66,7 @@ impl Exception {
 }
 
 /// Every exception: first those of both devices, then those of one.
-pub const TABLE: [Exception; 54] = [
+pub const TABLE: [Exception; 55] = [
     Exception::new(
         "reflection-without-length",
         Reach::Nothing,
@@ -345,6 +345,13 @@ pub const TABLE: [Exception; 54] = [
         "Without a fog mode the factor is the alpha of the specular colour. For a vertex \
          without one both devices give zero, which paints the draw in the fog colour. The \
          project draws it without fog.",
+    ),
+    Exception::new(
+        "normal-of-a-blended-vertex",
+        Reach::Nothing,
+        "D3D9 takes a normal through the transposed inverse of each matrix it is blended by, \
+         and so do both devices. The renderer takes it through the upper block of the matrix, \
+         which is the same for a rotation, to save the inverses in the shader.",
     ),
     Exception::new(
         "view-of-an-indexed-normal",

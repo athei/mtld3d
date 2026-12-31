@@ -2196,6 +2196,10 @@ fn build_vs_flags(
             && render_states[D3DRS_SPECULARENABLE as usize] != 0
             && render_states[D3DRS_LOCALVIEWER as usize] != 0,
     );
+    flags.set(
+        FfVsFlags::FAR_REFLECTION,
+        !layout.has_rhw() && render_states[D3DRS_LOCALVIEWER as usize] == 0,
+    );
     flags.set(FfVsFlags::VERTEX_BLEND_INDEXED, vertex_blend_indexed);
     flags.set(FfVsFlags::DECLARED_INDICES, layout.declared_indices());
     flags.set(FfVsFlags::HAS_PSIZE, layout.has_psize());

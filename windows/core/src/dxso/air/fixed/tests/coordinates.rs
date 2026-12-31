@@ -88,6 +88,96 @@ fn each_generated_coordinate_comes_from_eye_space() {
     }
 }
 
+/// Without a local viewer the reflected direction is (0, 0, 1) wherever the vertex is.
+///
+/// The normal is (0.6, -0.5, 0.4), so R is (-0.48, 0.4, 0.68). The twin
+/// reflects the direction from the eye.
+#[test]
+fn a_far_viewer_reflects_the_view_axis() {
+    let reflection = [-0.48, 0.4, 0.68_f32];
+    let m = 2.0 * products([(-0.48, -0.48), (0.4, 0.4), (-0.32, -0.32)]).sqrt();
+    let sphere = [reflection[0] / m + 0.5, reflection[1] / m + 0.5, 0.0, 0.0];
+    let [x, y, z] = reflection;
+    for position in [[3.0, 0.0, 4.0], [-1.0, 2.0, 0.5]] {
+        let mut inputs = vertex_at(position);
+        inputs.set_attribute(NORMAL, [0.6, -0.5, 0.4, 0.0]);
+        let mut key = plain(FfVsFlags::HAS_NORMAL | FfVsFlags::FAR_REFLECTION);
+        key.tex_coord_count = 2;
+        key.tci[0] = tci_entry(EYE_REFLECTION, 0);
+        key.tci[1] = tci_entry(SPHERE_MAP, 0);
+        let vertex = Vertex::of(&key, &inputs);
+        let name = format!("{position:?}");
+        assert_close(&name, vertex.get("texcoord0"), [x, y, z, 0.0]);
+        assert_close(&name, vertex.get("texcoord1"), sphere);
+    }
+}
+
+/// A reflection along the view axis lies at the centre of a sphere map; the twin has no number.
+#[test]
+fn a_sphere_map_has_a_centre() {
+    let mut inputs = vertex_at([0.0, 0.0, 4.0]);
+    for flags in [FfVsFlags::empty(), FfVsFlags::FAR_REFLECTION] {
+        for normal in [Some([0.6, 0.8, 0.0, 0.0]), Some([0.0; 4]), None] {
+            let mut key = plain(flags);
+            key.flags.set(FfVsFlags::HAS_NORMAL, normal.is_some());
+            key.tex_coord_count = 2;
+            key.tci[0] = tci_entry(SPHERE_MAP, 0);
+            key.tci[1] = tci_entry(EYE_REFLECTION, 0);
+            inputs.set_attribute(NORMAL, normal.unwrap_or_default());
+            let vertex = Vertex::of(&key, &inputs);
+            let name = format!("{flags:?}, {normal:?}");
+            assert_close(&name, vertex.get("texcoord0"), [0.5, 0.5, 0.0, 0.0]);
+            assert_close(&name, vertex.get("texcoord1"), [0.0, 0.0, 1.0, 0.0]);
+        }
+    }
+}
+
+/// A sphere map gives a set of two lanes, so the third row of the matrix moves it.
+///
+/// Element `ij` of the matrix, counted from one, is `10 i + j`.
+/// The twin transforms a set of three lanes, whose fourth row moves it.
+#[test]
+fn a_sphere_map_is_transformed_as_two_lanes() {
+    let mut inputs = vertex_at([3.0, 0.0, 4.0]);
+    inputs.set_attribute(NORMAL, [0.0, 0.0, -1.0, 0.0]);
+    let [s, t] = [0.6 / (2.0 * 3.6_f32.sqrt()) + 0.5, 0.5];
+    let matrix = [
+        [11.0, 12.0, 13.0, 14.0],
+        [21.0, 22.0, 23.0, 24.0],
+        [31.0, 32.0, 33.0, 34.0],
+        [41.0, 42.0, 43.0, 44.0],
+    ];
+    set_matrix(&mut inputs, TEXTURE, matrix);
+    let product: [f32; 4] = std::array::from_fn(|lane| {
+        products([
+            (s, matrix[0][lane]),
+            (t, matrix[1][lane]),
+            (1.0, matrix[2][lane]),
+        ])
+    });
+    for count in [0_u8, 2, 3, 4] {
+        let last = usize::from(if count == 0 { 2 } else { count });
+        let mut expected = if count == 0 {
+            [s, t, 0.0, 0.0]
+        } else {
+            product
+        };
+        expected[last..].fill(0.0);
+        for projected in [0, PROJECTED] {
+            if projected != 0 {
+                expected[3] = expected[last - 1];
+            }
+            let mut key = plain(FfVsFlags::HAS_NORMAL);
+            key.tex_coord_count = 1;
+            key.tci[0] = tci_entry(SPHERE_MAP, 0);
+            key.tt_flags[0] = count | projected;
+            let vertex = Vertex::of(&key, &inputs);
+            let name = format!("flags {:#x}", key.tt_flags[0]);
+            assert_close(&name, vertex.get("texcoord0"), expected);
+        }
+    }
+}
+
 /// The normal in a reflection keeps its length, as D3D9 only normalizes it on request.
 #[test]
 fn a_reflection_takes_the_normal_as_it_is() {

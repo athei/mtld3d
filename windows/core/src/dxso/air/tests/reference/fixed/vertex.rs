@@ -14,6 +14,7 @@ use mtld3d_types::{
 };
 
 use super::super::{
+    super::scene::IS_MICROSOFT,
     epilogue::fog_at,
     number::{Number, Row, Truth, Vector, dot, each, length, normalize, row, scale, vector, xyz},
 };
@@ -371,7 +372,7 @@ fn place(state: &State, layout: &Layout, vertex: &Vertex) -> Placed {
                 let part = transform(part, &state.view);
                 result.eye = each(result.eye, scale(part, weight), |a, b| a + b);
                 if layout.elements.contains(Elements::NORMAL) {
-                    let part = scale(inverse_normal(world, &state.view, normal), weight);
+                    let part = scale(blended_normal(world, &state.view, normal), weight);
                     result.normal = each(result.normal, part, |a, b| a + b);
                 }
             }
@@ -381,6 +382,17 @@ fn place(state: &State, layout: &Layout, vertex: &Vertex) -> Placed {
         result.normal = normalize(result.normal);
     }
     result
+}
+
+/// The part of a bone in the normal of a blended vertex, before its weight.
+///
+/// The renderer keeps to the upper block of the matrix, which is a line of
+/// the table of exceptions.
+fn blended_normal(world: &Matrix, view: &Matrix, normal: Vector) -> Vector {
+    if IS_MICROSOFT {
+        return inverse_normal(world, view, normal);
+    }
+    xyz(transform(transform(normal, world), view))
 }
 
 /// The normal through the transposed inverse of the matrix into eye space.

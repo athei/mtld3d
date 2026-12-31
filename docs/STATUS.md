@@ -575,6 +575,29 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - `logp` of `vs_1_1` gives the exponent, the mantissa, the logarithm and one
   only with `shader.language = air`. The MSL shaders put the logarithm in every
   lane, as later models do. No knob beyond that key.
+- A normal keeps the numbers of the vertex where the world matrix times the
+  view has no inverse only with `shader.language = air`. The MSL shaders
+  multiply it with that matrix. No knob beyond that key.
+- The diffuse light of a normal longer than one counts in full, and only the
+  sum of the lights is limited, with `shader.language = air`. The MSL shaders
+  limit `N.L` of each light to one. No knob beyond that key.
+- The alpha of a lit specular colour is the alpha of the specular material, or
+  of the vertex colour that stands for it, only with `shader.language = air`.
+  The MSL shaders multiply it with the highlight and the alpha of the light. No
+  knob beyond that key.
+- `D3DTSS_TCI_SPHEREMAP` gives a coordinate of two components, so the third
+  row of the texture matrix moves it and a projected one without a matrix is
+  divided by `y`, only with `shader.language = air`. The MSL shaders give it
+  three: the fourth row moves it, and the divisor is zero. A reflection along
+  the view axis has the centre of the map in AIR and no number in MSL. No knob
+  beyond that key.
+- With `D3DRS_LOCALVIEWER = FALSE` a reflection vector and a sphere map reflect
+  the view axis at every vertex only with `shader.language = air`. The MSL
+  shaders reflect the direction from the eye to the vertex. No knob beyond that
+  key.
+- The normal of a blended vertex goes through the 3x3 block of each matrix,
+  where D3D9 takes the inverse transpose of each. The two differ for a matrix
+  that scales or skews. No knob.
 - A `D3DSAMP_BORDERCOLOR` other than transparent black, opaque black or
   opaque white reads as opaque black under `D3DTADDRESS_BORDER`; D3D9
   returns the colour the game set. No knob.

@@ -991,7 +991,8 @@ pub const fn rs_dirty_mask(state: u32) -> SnapshotDirty {
             .union(SnapshotDirty::VS_CONST)
             .union(SnapshotDirty::PS_SOURCE),
         // Key-only: LOCALVIEWER flips FfVsFlags::LOCAL_VIEWER (specular
-        // view-vector model) and POINTSCALEENABLE flips
+        // view-vector model) and FfVsFlags::FAR_REFLECTION (the direction
+        // a generated reflection starts from), and POINTSCALEENABLE flips
         // FfVsFlags::POINT_SCALE (eye-distance attenuation); no constant
         // section reads either.
         D3DRS_LOCALVIEWER | D3DRS_POINTSCALEENABLE => rs.union(SnapshotDirty::VS_SOURCE),

@@ -513,6 +513,61 @@ fn local_viewer_flag_canonicalizes_on_lighting_and_specular() {
     assert!(!key.local_viewer(), "unlit → no LOCAL_VIEWER bit");
 }
 
+/// `D3DRS_LOCALVIEWER` off keys the reflected view axis only where a stage reflects.
+#[test]
+fn a_far_reflection_keys_only_with_a_reflecting_stage() {
+    use mtld3d_types::{
+        D3DRS_LIGHTING, D3DRS_LOCALVIEWER, D3DTSS_TCI_CAMERASPACENORMAL,
+        D3DTSS_TCI_CAMERASPACEPOSITION, D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR,
+        D3DTSS_TCI_SPHEREMAP,
+    };
+    let flag = |tci: u32, viewer: u32, lighting: u32, flags: FfVsLayoutFlags| {
+        let mut ff = lit_state();
+        ff.set_texture_stage_state(0, D3DTSS_TEXCOORDINDEX as usize, tci);
+        let mut states = rs();
+        states[D3DRS_LOCALVIEWER as usize] = viewer;
+        states[D3DRS_LIGHTING as usize] = lighting;
+        let layout = FfVsLayout {
+            flags,
+            tex_coord_count: 1,
+            tex_coord_dims: [2, 0, 0, 0, 0, 0, 0, 0],
+            declared_weights_count: 0,
+        };
+        ff.build_vs_key(&states, layout, 0b1, [0; 8])
+            .canonical()
+            .far_reflection()
+    };
+    let normal = FfVsLayoutFlags::HAS_NORMAL;
+    for tci in [D3DTSS_TCI_CAMERASPACEREFLECTIONVECTOR, D3DTSS_TCI_SPHEREMAP] {
+        for lighting in [0, 1] {
+            assert!(flag(tci, 0, lighting, normal), "{tci:#x}");
+            assert!(!flag(tci, 1, lighting, normal), "{tci:#x}, local viewer");
+        }
+        assert!(flag(tci, 0, 0, FfVsLayoutFlags::empty()), "no normal");
+        assert!(!flag(tci, 0, 0, FfVsLayoutFlags::HAS_RHW), "pretransformed");
+    }
+    for tci in [
+        0,
+        D3DTSS_TCI_CAMERASPACENORMAL,
+        D3DTSS_TCI_CAMERASPACEPOSITION,
+    ] {
+        assert!(!flag(tci, 0, 0, normal), "{tci:#x} reflects nothing");
+    }
+}
+
+/// The MSL of a reflection is the same with either viewer, and the default keys as before.
+#[test]
+fn a_far_reflection_leaves_the_msl_as_it_is() {
+    let mut key = VsCase::new("far", vs_layout(FfVsLayoutFlags::HAS_NORMAL, &[2], 0))
+        .stage(0, D3DTSS_TEXCOORDINDEX, mtld3d_types::D3DTSS_TCI_SPHEREMAP)
+        .keys()
+        .1;
+    assert!(!key.far_reflection());
+    let near = emit_vs(&key);
+    key.flags.insert(super::FfVsFlags::FAR_REFLECTION);
+    assert_eq!(emit_vs(&key), near);
+}
+
 #[test]
 fn fog_color_bytes_two_rows_when_fog_on() {
     let mut states = rs();
@@ -4780,6 +4835,15 @@ fn vs_guard_neighbours(base: &VsCase) -> Vec<VsCase> {
     cases
 }
 
+/// The MSL of a key, marked where only the AIR shader of the key differs.
+fn vs_guard_text(key: &FfVsKey) -> String {
+    let mut text = emit_vs(key);
+    if key.far_reflection() {
+        text.push_str("// The AIR shader reflects the view axis.\n");
+    }
+    text
+}
+
 /// No two canonical forms of the vertex keys `build_vs_key` produces emit one shader.
 ///
 /// Each base state, and every state one value away from it, builds its key
@@ -4801,7 +4865,7 @@ fn no_two_fixed_function_vertex_keys_emit_one_shader() {
                 "{}: the API thread uploads fewer rows than the canonical key reads",
                 case.what
             );
-            sweep.record(text, vs_key_fields(&key), &case.what);
+            sweep.record(vs_guard_text(&key), vs_key_fields(&key), &case.what);
         }
     }
     sweep.assert_sound(&[("reserved", "padding the hash skips, not shader state")]);
