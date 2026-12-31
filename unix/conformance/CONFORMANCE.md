@@ -355,8 +355,7 @@ record. A knob, where one makes sense, is named with its default.
 - **The power of the whole part in `expp` of `vs_1_1` is not exact in MSL.**
   The AIR shaders put `2^floor(x)` together from its bits. The MSL shaders take
   it from `exp2`, which can be a last bit off, and `mov a0` then rounds it to
-  the row below. Below the normal numbers the power is zero in both, as on
-  WARP; the reference rasterizer keeps denormal numbers.
+  the row below. Below the normal numbers the power is zero in both.
 - **A light can miss a vertex at the end of its range in MSL.** D3D9 leaves out
   a point or spot light beyond its range, so one exactly that far away counts.
   The AIR shaders compare the squares of the two. The MSL shaders compare the

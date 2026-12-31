@@ -817,51 +817,57 @@ fn the_parts_of_expp_need_no_exp2() {
     }
 }
 
-/// Each vertex has an exponent of its own, and all of them the bits of their power.
-#[test]
-fn the_power_of_the_whole_part_is_exact() {
-    let exponents = || (-126_i16..=127).zip(0..POINTS);
+/// A shader with a number of its own in `v1` for every vertex, and its inputs.
+fn vertex_with_numbers(numbers: impl Iterator<Item = f32>) -> (Program, Inputs) {
     let mut inputs = Inputs::points(1);
     let size = inputs.attributes.len() / POINTS;
-    for (exponent, vertex) in exponents() {
-        inputs.attributes[vertex * size + attribute_floats(1)] = f32::from(exponent) + 0.25;
+    let vertices = inputs.attributes.chunks_mut(size);
+    for (vertex, number) in vertices.zip(numbers) {
+        vertex[attribute_floats(1)] = number;
     }
     let program = Program::vertex(1)
         .declare(DeclUsage::Position, 0, v(0).all())
         .declare(DeclUsage::Texcoord, 0, v(1).all())
-        .op(MOV, raster(0).all(), &[v(0).read()])
-        .op(EXPP, ot(0).all(), &[v(1).lane(0)]);
+        .op(MOV, raster(0).all(), &[v(0).read()]);
+    (program, inputs)
+}
+
+/// All powers have the bits of their number.
+#[test]
+fn the_power_of_the_whole_part_is_exact() {
+    let exponents = || -126_i16..=127;
+    let numbers = exponents().map(|exponent| f32::from(exponent) + 0.25);
+    let (program, inputs) = vertex_with_numbers(numbers);
+    let program = program.op(EXPP, ot(0).all(), &[v(1).lane(0)]);
     let drawn = scene::coordinates(&program.parse(), &inputs, 1).swap_remove(0);
-    for (exponent, vertex) in exponents() {
+    for (exponent, result) in exponents().zip(drawn) {
         let expected = [2.0_f32.powi(exponent.into()), 0.25];
-        assert_eq!(drawn[vertex][..2], expected, "2^{exponent}");
+        assert_eq!(result[..2], expected, "2^{exponent}");
     }
 }
 
-/// Below the normal numbers the power is zero, as WARP has it.
+/// Below the normal numbers the power is zero.
+///
+/// The products make a denormal number a normal one, which shows it.
 #[test]
 fn a_tiny_power_of_the_whole_part_is_zero() {
-    let mut inputs = rows();
-    let program = vertex().op(EXPP, ot(0).all(), &[c(4).lane(0)]);
-    for exponent in [-150.0, -200.0, -1e19] {
-        inputs.set(4, [exponent; 4]);
-        let result = returned("expp", &program, FIRST_COORDINATE, &inputs);
-        assert_eq!(result, [0.0, 0.0, 0.0, 1.0], "2^{exponent}");
+    const EXPONENTS: [f32; 6] = [-127.0, -130.0, -149.0, -150.0, -200.0, -1e19];
+    let (program, mut inputs) = vertex_with_numbers(EXPONENTS.into_iter());
+    inputs.set(4, [2.0_f32.powi(127); 4]);
+    let program = program
+        .op(EXPP, r(0).write(1), &[v(1).lane(0)])
+        .op(MUL, r(0).all(), &[r(0).lane(0), c(4).read()])
+        .op(MUL, ot(0).all(), &[r(0).read(), c(4).read()]);
+    let drawn = scene::coordinates(&program.parse(), &inputs, 1).swap_remove(0);
+    for (exponent, result) in EXPONENTS.into_iter().zip(drawn) {
+        assert_close(&format!("2^{exponent}"), result, [0.0; 4]);
     }
 }
 
 /// An address register rounds down, so a power a last bit too small would be a row off.
 #[test]
 fn the_power_of_the_whole_part_is_an_address() {
-    let mut inputs = rows();
-    for (row, number) in (0..64_u16).map(|row| (usize::from(row), f32::from(row))) {
-        inputs.set(row, [number; 4]);
-    }
-    let program = vertex()
-        .op(EXPP, r(0).write(1), &[c(0).lane(0)])
-        .op(MOV, a(0).write(1), &[r(0).lane(0)])
-        .op(MOV, ot(0).all(), &[c(20).relative_in_model_1()]);
-    for (exponent, row) in [
+    const CASES: [(f32, f32); 8] = [
         (-200.0, 20.0),
         (-1.0, 20.0),
         (0.0, 21.0),
@@ -870,10 +876,19 @@ fn the_power_of_the_whole_part_is_an_address() {
         (3.0, 28.0),
         (4.75, 36.0),
         (5.0, 52.0),
-    ] {
-        inputs.set(0, [exponent; 4]);
-        let result = returned("a0", &program, FIRST_COORDINATE, &inputs);
-        assert_eq!(result, [row; 4], "2^{exponent}");
+    ];
+    let (program, mut inputs) =
+        vertex_with_numbers(CASES.into_iter().map(|(exponent, _)| exponent));
+    for (row, number) in (0..64_u16).map(|row| (usize::from(row), f32::from(row))) {
+        inputs.set(row, [number; 4]);
+    }
+    let program = program
+        .op(EXPP, r(0).write(1), &[v(1).lane(0)])
+        .op(MOV, a(0).write(1), &[r(0).lane(0)])
+        .op(MOV, ot(0).all(), &[c(20).relative_in_model_1()]);
+    let drawn = scene::coordinates(&program.parse(), &inputs, 1).swap_remove(0);
+    for ((exponent, row), result) in CASES.into_iter().zip(drawn) {
+        assert_close(&format!("2^{exponent}"), result, [row; 4]);
     }
 }
 
