@@ -31,13 +31,13 @@ use mtld3d_shared::{
 };
 use mtld3d_types::{
     D3DADAPTER_IDENTIFIER9, D3DCAPS9, D3DDEVTYPE_HAL, D3DDISPLAYMODE, D3DDISPLAYMODEEX,
-    D3DDISPLAYMODEEX_SIZE, D3DDISPLAYMODEFILTER, D3DDISPLAYROTATION_IDENTITY, D3DFMT_A8B8G8R8,
-    D3DFMT_A8R8G8B8, D3DFMT_ATI1, D3DFMT_ATI2, D3DFMT_DF16, D3DFMT_DF24, D3DFMT_DXT1, D3DFMT_DXT2,
-    D3DFMT_DXT3, D3DFMT_DXT4, D3DFMT_DXT5, D3DFMT_L8, D3DFMT_R5G6B5, D3DFMT_R8G8B8, D3DFMT_RESZ,
-    D3DFMT_UYVY, D3DFMT_X8B8G8R8, D3DFMT_X8R8G8B8, D3DFMT_YUY2, D3DMULTISAMPLE_NONE,
-    D3DMULTISAMPLE_NONMASKABLE, D3DOK_NOAUTOGEN, D3DPRESENT_PARAMETERS, D3DRTYPE_CUBETEXTURE,
-    D3DRTYPE_INDEXBUFFER, D3DRTYPE_SURFACE, D3DRTYPE_TEXTURE, D3DRTYPE_VERTEXBUFFER,
-    D3DRTYPE_VOLUME, D3DRTYPE_VOLUMETEXTURE, D3DSCANLINEORDERING_INTERLACED,
+    D3DDISPLAYMODEEX_SIZE, D3DDISPLAYMODEFILTER, D3DDISPLAYROTATION_IDENTITY, D3DFMT_A2R10G10B10,
+    D3DFMT_A8B8G8R8, D3DFMT_A8R8G8B8, D3DFMT_ATI1, D3DFMT_ATI2, D3DFMT_DF16, D3DFMT_DF24,
+    D3DFMT_DXT1, D3DFMT_DXT2, D3DFMT_DXT3, D3DFMT_DXT4, D3DFMT_DXT5, D3DFMT_L8, D3DFMT_R5G6B5,
+    D3DFMT_R8G8B8, D3DFMT_RESZ, D3DFMT_UYVY, D3DFMT_X8B8G8R8, D3DFMT_X8R8G8B8, D3DFMT_YUY2,
+    D3DMULTISAMPLE_NONE, D3DMULTISAMPLE_NONMASKABLE, D3DOK_NOAUTOGEN, D3DPRESENT_PARAMETERS,
+    D3DRTYPE_CUBETEXTURE, D3DRTYPE_INDEXBUFFER, D3DRTYPE_SURFACE, D3DRTYPE_TEXTURE,
+    D3DRTYPE_VERTEXBUFFER, D3DRTYPE_VOLUME, D3DRTYPE_VOLUMETEXTURE, D3DSCANLINEORDERING_INTERLACED,
     D3DSCANLINEORDERING_PROGRESSIVE, D3DUSAGE_AUTOGENMIPMAP, D3DUSAGE_DEPTHSTENCIL,
     D3DUSAGE_DYNAMIC, D3DUSAGE_QUERY_POSTPIXELSHADER_BLENDING, D3DUSAGE_QUERY_SRGBREAD,
     D3DUSAGE_QUERY_SRGBWRITE, D3DUSAGE_QUERY_VERTEXTEXTURE, D3DUSAGE_RENDERTARGET, Guid,
@@ -426,7 +426,9 @@ const fn is_conversion_source(fmt: u32) -> bool {
         || mtld3d_core::stretch_rect::is_planar_yuv(fmt)
 }
 
-/// `CheckDeviceFormatConversion`: whether `StretchRect` converts `src` into `dst`.
+/// The `CheckDeviceFormatConversion` answer for `src` into `dst`.
+///
+/// It is what `StretchRect` converts, less L8 and one source of a display format.
 ///
 /// A format always converts to itself (the identity rows hold for any code,
 /// mapped or not). Otherwise the source must be something the blit can read
@@ -435,8 +437,11 @@ const fn is_conversion_source(fmt: u32) -> bool {
 /// it). Windowed `CheckDeviceType` shares this predicate on purpose: the
 /// runtime asserts `CheckDeviceType(windowed) == CheckDeviceFormat(RT, bb) &&
 /// CheckDeviceFormatConversion(bb, display)`, so the two must never drift.
-/// A2R10G10B10 converts here and is refused there, being no windowed back
-/// buffer.
+///
+/// A2R10G10B10 into a display format answers no, although `StretchRect`
+/// converts it. D3D9 has the format as a back buffer in fullscreen only, and
+/// it renders, so by the identity above the refusal has to come from this
+/// query. The copy keeps converting, so a title that does not ask loses nothing.
 const fn is_format_conversion_supported(src: u32, dst: u32) -> bool {
     if src == dst {
         return true;
@@ -444,6 +449,9 @@ const fn is_format_conversion_supported(src: u32, dst: u32) -> bool {
     // L8 renders, but Windows drivers answer NOTAVAILABLE for a conversion into
     // it, and as a source it keeps the identity-only answer.
     if src == D3DFMT_L8 || dst == D3DFMT_L8 {
+        return false;
+    }
+    if src == D3DFMT_A2R10G10B10 && is_display_format(dst) {
         return false;
     }
     is_conversion_source(src) && mtld3d_core::format::is_render_target_format(dst)
@@ -1110,7 +1118,7 @@ extern "system" fn d3d9_check_device_type(
     // The backbuffer must be a colour surface THIS device renders into, and
     // presentable to the display format: in windowed mode via a supported
     // format conversion (the same predicate `CheckDeviceFormatConversion`
-    // answers with, so the two agree for every windowed back-buffer format);
+    // answers with, so the two agree for every back-buffer format);
     // in fullscreen it must match the display format's colour family directly.
     // The runtime asserts `CheckDeviceType(windowed) ==
     // CheckDeviceFormat(RT, bb) && CheckDeviceFormatConversion(bb, display)`,

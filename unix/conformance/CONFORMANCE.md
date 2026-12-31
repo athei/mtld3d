@@ -2796,9 +2796,11 @@ references are the display-format table of test_display_formats, where the
 format is a render target but stays no display or back-buffer format, and the
 identity row of test_format_conversion. test_display_formats expects windowed
 CheckDeviceType to accept a back buffer that renders and converts to the
-display format. A2R10G10B10 now does both, towards X8R8G8B8 and R5G6B5, and
-CheckDeviceType still refuses it, since the presented back buffer has eight
-bits per channel.
+display format. D3D9 has A2R10G10B10 as a back buffer in fullscreen only, so
+CheckDeviceType refuses it windowed and CheckDeviceFormatConversion refuses it
+towards X8R8G8B8 and R5G6B5, the display formats the device has. StretchRect
+converts both pairs all the same. A2B10G10R10 is no back-buffer format and
+the test does not walk it, so its conversions answer what StretchRect does.
 
 The format renders: BGR10A2Unorm is a colour attachment that blends,
 multisamples and resolves on every Apple GPU family, and its layout is the

@@ -416,6 +416,16 @@ pub fn stretch_rect_targets(format: u32) {
     let eight = eight.surface_level(0);
     assert_eq!(h.stretch_rect(&source, &eight, D3DTEXF_NONE), 0);
     assert_uniform(&h, &eight, 0x55ff_0055, "to A8R8G8B8");
+    // The display formats store no alpha, so their colour is read as opaque.
+    for (display, expected) in [(D3DFMT_X8R8G8B8, 0xffff_0055), (D3DFMT_R5G6B5, 0xffff_0052)] {
+        let converted = texture(display, 4);
+        let converted = converted.surface_level(0);
+        assert_eq!(h.stretch_rect(&source, &converted, D3DTEXF_NONE), 0);
+        let widened = texture(D3DFMT_A8R8G8B8, 4);
+        let widened = widened.surface_level(0);
+        assert_eq!(h.stretch_rect(&converted, &widened, D3DTEXF_NONE), 0);
+        assert_uniform(&h, &widened, expected, "to a display format");
+    }
     let from_eight = texture(format, 4);
     let from_eight = from_eight.surface_level(0);
     assert_eq!(h.stretch_rect(&eight, &from_eight, D3DTEXF_NONE), 0);
@@ -518,6 +528,20 @@ pub fn queries_and_noautogen(format: u32) {
     for other in [D3DFMT_A8R8G8B8, D3DFMT_A16B16G16R16F, twin(format)] {
         assert_eq!(h.check_device_format_conversion(format, other), 0);
         assert_eq!(h.check_device_format_conversion(other, format), 0);
+    }
+    // A2R10G10B10 is no windowed back buffer, so it answers no towards the
+    // display formats, although StretchRect converts the pair.
+    let to_display = if format == D3DFMT_A2R10G10B10 {
+        D3DERR_NOTAVAILABLE
+    } else {
+        0
+    };
+    for display in [D3DFMT_X8R8G8B8, D3DFMT_R5G6B5] {
+        assert_eq!(
+            h.check_device_format_conversion(format, display),
+            to_display
+        );
+        assert_eq!(h.check_device_format_conversion(display, format), 0);
     }
     for pool in [D3DPOOL_DEFAULT, D3DPOOL_MANAGED] {
         for levels in [0, 1] {

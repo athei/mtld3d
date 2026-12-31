@@ -520,16 +520,14 @@ pub const fn is_back_buffer_format(d3d_format: u32, windowed: bool) -> bool {
 /// `CheckDeviceType` is refused for a back buffer the device cannot render
 /// into, whatever the present-time conversion says, so the runtime identity
 /// `CheckDeviceType(windowed) == CheckDeviceFormat(RT, bb) &&
-/// CheckDeviceFormatConversion(bb, display)` holds. `A2R10G10B10` is outside
-/// it: the format renders and converts, and is no windowed back buffer
-/// ([`is_back_buffer_format`]). And a
-/// `D3DUSAGE_AUTOGENMIPMAP` query answers the success code `D3DOK_NOAUTOGEN`
-/// rather than `D3D_OK` for a format that is no render target, mip generation
-/// being a render operation: the create still succeeds and simply generates
-/// nothing. The two ten-bit formats answer it as well, since their create
-/// keeps one level ([`uses_noautogen_fallback`]). The conversion query reads
-/// its sources from this set too, and takes `L8` back out of it: it answers
-/// identity only.
+/// CheckDeviceFormatConversion(bb, display)` holds for the back-buffer
+/// formats. And a `D3DUSAGE_AUTOGENMIPMAP` query answers the success code
+/// `D3DOK_NOAUTOGEN` rather than `D3D_OK` for a format that is no render
+/// target, mip generation being a render operation: the create still succeeds
+/// and simply generates nothing. The two ten-bit formats answer it as well,
+/// since their create keeps one level ([`uses_noautogen_fallback`]). The
+/// conversion query reads its sources from this set too, and takes `L8` back
+/// out of it: it answers identity only.
 #[must_use]
 pub const fn is_render_target_format(d3d_format: u32) -> bool {
     matches!(

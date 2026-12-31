@@ -42,6 +42,9 @@ divergences from D3D9 it keeps on purpose. The tested games are in
   read-back and StretchRect. A write under `D3DRS_SRGBWRITEENABLE` stays
   linear, since Metal has no sRGB twin of either. Display/backbuffer, sRGB
   and BUMP usages remain unavailable, and AUTOGEN uses one actual level.
+  `CheckDeviceFormatConversion` answers no for A2R10G10B10 to X8R8G8B8 and
+  R5G6B5, which StretchRect still converts, since D3D9 has the format as a
+  back buffer in fullscreen only.
 - Signed Q8W8V8U8 textures use native RGBA8Snorm storage across 2D, cube and
   volume resources. All four channels, including alpha, retain signed values.
   Render targets and sRGB are unavailable; AUTOGEN texture/cube requests use
