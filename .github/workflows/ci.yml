@@ -198,7 +198,7 @@ jobs:
         run: make clippy-native-d3d
       - name: test-unit
         if: ${{ !cancelled() }}
-        run: make test-unit
+        run: make test-unit FAIL_FAST=0
 
   # The `PERF=1` legs of `make check`, which build into `target/perf` and so
   # share no compile with the `check` job, on a machine of their own.
@@ -218,7 +218,7 @@ jobs:
         run: make clippy-perf
       - name: test-unit-perf
         if: ${{ !cancelled() }}
-        run: make test-unit-perf
+        run: make test-unit-perf FAIL_FAST=0
 
   # The end-to-end suite: the staged test binaries against a Metal device.
   # Each leg is named after the Makefile target it runs, which is named after

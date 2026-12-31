@@ -1833,10 +1833,13 @@ test: test-unit test-e2e-native-d3d test-e2e-i686 test-e2e-x86_64 test-e2e-arm64
 # workspace singles out mtld3d-core (its other members are PE-only and can't
 # build for the host target) and must override its i686 default, and turns on
 # its `disk-cache` feature so the shader cache's tests run; the unix workspace
-# already defaults to the host, so just run all of it.
+# already defaults to the host, so just run all of it. A failed test ends the
+# run of its workspace; FAIL_FAST=0 runs the others first.
+UNIT_FLAGS := $(if $(filter 0,$(FAIL_FAST)),--no-fail-fast)
+
 test-unit:
-	cd windows && cargo +$(RUST_STABLE) nextest run -p mtld3d-core -p mtld3d-types --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET)
-	cd unix && cargo +$(RUST_STABLE) nextest run
+	cd windows && cargo +$(RUST_STABLE) nextest run -p mtld3d-core -p mtld3d-types --features mtld3d-core/disk-cache --target $(UNIX_NATIVE_TARGET) $(UNIT_FLAGS)
+	cd unix && cargo +$(RUST_STABLE) nextest run $(UNIT_FLAGS)
 
 # The random shaders of the AIR tests, from seeds no other day has. Ignored in
 # `test-unit`, since they take minutes, and run weekly by air-weekly.yml. A

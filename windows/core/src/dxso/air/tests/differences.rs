@@ -73,6 +73,8 @@ pub fn change_stages(source: &str) -> String {
 /// - A matrix leaves the normal as it is where its determinant is zero, not near it.
 /// - A sphere map has two lanes, and its centre for a reflection along the view axis.
 /// - A far reflection, which `is_far` asks for, starts from the view axis.
+/// - A result the stage does not set is zero. MSL leaves it undefined, and what
+///   it holds then depends on the GPU.
 ///
 /// A line the MSL emitter writes in another way stays as it is, and the
 /// stages then differ.
@@ -88,7 +90,9 @@ pub fn change_vertices(source: &str, is_far: bool) -> String {
             map = Some(name);
         }
         let material = line.strip_prefix(SPECULAR);
-        if let Some(material) = material.and_then(|rest| rest.strip_suffix(");")) {
+        if line == "    Varyings out;" {
+            result += "    Varyings out = {};";
+        } else if let Some(material) = material.and_then(|rest| rest.strip_suffix(");")) {
             let color = ["specAccum.rgb * ", material, ".rgb, ", material, ".a"].concat();
             result.extend(["    out.color1 = saturate(float4(", &color, "));"]);
         } else if trimmed == "float ndotl = clamp(dot(n, L), 0.0, 1.0);" {
