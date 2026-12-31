@@ -16,7 +16,10 @@ const EDGE: f64 = 1.0 / 64.0;
 /// The part of a level around the middle between two in which an explicit choice is open.
 const NAMED_MIDDLE: f64 = 1.0 / 64.0;
 /// The same for a level the hardware makes of derivatives.
-const DERIVED_MIDDLE: f64 = 0.05;
+///
+/// D3D9 names no formula for the length of a gradient. An approximation of it
+/// is up to 0.054 off the exact one.
+const DERIVED_MIDDLE: f64 = 1.0 / 16.0;
 /// What the hardware may add to or take from the level of a cube.
 ///
 /// D3D9 does not say how the gradients of a direction come onto the face.

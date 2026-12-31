@@ -58,6 +58,9 @@ pub const fn part(number: u64) -> Range<u64> {
 }
 
 /// As [`part`], from the seeds of today, which no other day has.
+///
+/// The other seed of a shader that leaves most open is one of a later day, as
+/// 1,000,000 seeds are those of 1,000 days.
 pub fn part_of_today(number: u64) -> Range<u64> {
     const DAY: u64 = 24 * 60 * 60;
     let time = SystemTime::now().duration_since(UNIX_EPOCH);
@@ -197,7 +200,7 @@ fn describe_smaller(drawing: &Drawing, judgement: &Judgement) -> String {
 /// that no other seed has it.
 fn draw(profile: Profile, seed: u64, probes: &mut Probes) -> (u64, Drawing, Judgement) {
     const NEXT: u64 = 1_000_000;
-    const MOST: u64 = 4;
+    const MOST: u64 = 8;
     let mut numbers = (0..MOST).map(|attempt| seed + attempt * NEXT);
     loop {
         let Some(number) = numbers.next() else {
