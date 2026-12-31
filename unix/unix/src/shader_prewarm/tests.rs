@@ -315,7 +315,7 @@ fn color_pixel(multisampled: u8) -> CacheEntry {
 fn the_samples_of_a_target_split_a_shader_in_air_only() {
     let (one, several) = (color_pixel(0), color_pixel(1));
     assert_ne!(one.key(), several.key());
-    let both = [one.clone(), several.clone()];
+    let both = [one.clone(), several];
     for (language, is_shared) in [(ShaderLanguage::Msl, true), (ShaderLanguage::Air, false)] {
         let warmed_both = warmed(language, &both, &[], emit);
         let [first, second] = both.each_ref().map(|entry| library_of(&warmed_both, entry));
