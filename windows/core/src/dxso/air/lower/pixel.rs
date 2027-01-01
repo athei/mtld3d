@@ -40,6 +40,8 @@ pub struct Inputs {
     position_scale: Option<Value>,
     /// One for a front face and minus one for a back face, where the shader declares it.
     face: Option<Value>,
+    /// Whether the shader gives the depth of the pixel.
+    pub writes_depth: bool,
 }
 
 /// The inputs of a shader of model 3 outside the fixed members.
@@ -118,6 +120,7 @@ pub fn lower<'a>(
         position: declares_position.then_some(position),
         position_scale: scale.map(|scale| member(builder, scale, 0)),
         face,
+        writes_depth: usage.writes(RegKind::DepthOut),
     });
     let inputs = extras.inputs(program, &varyings, zero)?;
     let buffers = Buffers {

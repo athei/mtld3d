@@ -57,7 +57,7 @@ impl Lowering<'_> {
             }),
             Opcode::Mad => self.per_lane(inst, mask, |l, [a, b, c]| {
                 let [a, b] = l.factors(a, b);
-                l.builder.call(Intrinsic::Fma, &[a, b, c])
+                l.multiply_add(a, b, c)
             }),
             Opcode::Min => self.per_lane(inst, mask, |l, values: [Value; 2]| {
                 l.builder.call(Intrinsic::Min, &values)
@@ -197,6 +197,24 @@ impl Lowering<'_> {
     ) -> Result<Lanes, AirError> {
         let [.., x] = self.read(inst, 0, 0b1000)?;
         Ok([compute(self.builder, x); 4])
+    }
+
+    /// `a * b + c`.
+    ///
+    /// A pixel shader leaves it to Metal whether the product is rounded before
+    /// the sum. Metal then also reorders the sum with the ones around it, as it
+    /// does for a `mul` and an `add`. What comes out depends on the whole
+    /// shader. So the operation stays fused where another shader has to compute
+    /// the same bits, for a pass that tests for equal depth: in a vertex shader
+    /// and in a pixel shader that writes the depth.
+    fn multiply_add(&mut self, a: Value, b: Value, c: Value) -> Value {
+        let is_free = matches!(&self.interface, Interface::Pixel(inputs) if !inputs.writes_depth);
+        let operation = if is_free {
+            Intrinsic::MulAdd
+        } else {
+            Intrinsic::Fma
+        };
+        self.builder.call(operation, &[a, b, c])
     }
 
     /// The factors of a product, each zero where the other one is, if the option asks for it.

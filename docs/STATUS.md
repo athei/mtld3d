@@ -660,6 +660,14 @@ is in [`CONFORMANCE.md`](../unix/conformance/CONFORMANCE.md#kept-divergences).
 - A windowed device's `SetGammaRamp` is stored and reported back but changes
   nothing on screen, where D3D9 ramps the whole desktop. Only the implicit
   swap chain carries a ramp. No knob.
+- Metal may add the sums of a pixel shader in another order than the shader
+  does, and round the product of a `mad` or not. A small number next to two
+  large ones that cancel can get lost. With `shader.language = msl` a `mad` is
+  always fused and keeps its place, and with `air` only in a pixel shader that
+  writes the depth. So two shaders, or two variants of one, can disagree on a
+  pixel within a rounding of a `texkill` or of the alpha reference, and a pass
+  at equal depth can leave out a pixel another one drew. That is derived and was
+  not seen. No knob beyond that key.
 - A sample or a derivative that only some pixels of a quad run can use a wrong
   level or slope, because Metal leaves derivatives undefined there. With
   `shader.language = air`, `dsx`, `dsy` and unbiased 2D samples of an input
