@@ -380,10 +380,13 @@ impl DxsoProgram {
     ///
     /// A row a `def c` declaration supplies is emitted as an MSL local and
     /// never reaches the buffer, so a plain read of one does not count. A
-    /// matrix source and a relative-addressed read both span rows the
-    /// declaration cannot cover, so those count whatever the base index is.
-    /// `None` therefore means the shader binds no float constants at all, not
-    /// merely that it reads none from row 0.
+    /// matrix source spans rows the declaration cannot cover, so it counts
+    /// whatever its first row is.
+    ///
+    /// A relative read of a vertex shader names no row: the shader holds the
+    /// sum against the rows bound, and its base may lie outside the file. A
+    /// pixel shader has such a read only here (D3D9 refuses it), and its base
+    /// counts.
     #[must_use]
     pub fn max_const_reg(&self) -> Option<u16> {
         let defined: std::collections::BTreeSet<u16> =
@@ -401,7 +404,8 @@ impl DxsoProgram {
                 _ => (None, 1u16),
             };
             for (i, src) in inst.srcs.iter().enumerate() {
-                if src.reg.kind != RegKind::Const {
+                let is_relative = self.shader_type == ShaderType::Vertex && src.rel_addr.is_some();
+                if src.reg.kind != RegKind::Const || is_relative {
                     continue;
                 }
                 let span = if mat_src_idx == Some(i) { mat_rows } else { 1 };
@@ -465,6 +469,9 @@ impl DxsoProgram {
     /// model (notably a `ps_2_0` using `defi` / `defb`) is itself out of
     /// range. When several files overflow, the float file is reported first,
     /// then the integer file, then the boolean file.
+    ///
+    /// The base of a vertex shader's relative read has no limit, as on
+    /// Windows: `c[a0.x + 1648]` is a shader for a hardware device too.
     #[must_use]
     pub fn constant_register_violation(
         &self,

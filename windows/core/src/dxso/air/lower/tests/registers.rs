@@ -225,6 +225,51 @@ fn every_relative_index_finds_its_row_or_zero() {
     }
 }
 
+/// A hardware device takes a base outside its file, and the sum is the register.
+#[test]
+fn a_base_outside_the_file_finds_the_row_of_the_sum() {
+    let mut inputs = numbered_rows();
+    for (base, index, expected) in [
+        (1648, -1640.0, 8.0),
+        (1648, -1393.0, 255.0),
+        (1648, -1392.0, 0.0),
+        (1648, -1649.0, 0.0),
+        (1648, 0.0, 0.0),
+        (1648, 400.0, 0.0),
+        (256, -1.0, 255.0),
+        (256, 0.0, 0.0),
+    ] {
+        inputs.set(20, [index; 4]);
+        let start = vertex_with_position()
+            .declare(DeclUsage::Texcoord, 0, o(1).all())
+            .op(MOVA, a(0).all(), &[c(20).lane(0)]);
+        let program = start.op(MOV, o(1).all(), &[c(base).relative(a(0), 0)]);
+        let name = format!("c[{base} + {index}]");
+        let [first, ..] = returned(&name, &program, &inputs);
+        assert!(is_close(first, expected), "{name}: {first}, not {expected}");
+    }
+    // The rows of a matrix go on from the sum, from the last row out of the file.
+    for (row, lane) in (252..256).zip(0..4) {
+        let mut unit = [0.0; 4];
+        unit[lane] = 2.0;
+        inputs.set(row, unit);
+    }
+    inputs.set_attribute(1, [1.0, 2.0, 3.0, 4.0]);
+    for (index, expected) in [
+        (-1396.0, [2.0, 4.0, 6.0, 8.0]),
+        (-1394.0, [6.0, 8.0, 0.0, 0.0]),
+    ] {
+        inputs.set(20, [index; 4]);
+        let operands = [v(1).read(), c(1648).relative(a(0), 0)];
+        let program = vertex_with_position()
+            .declare(DeclUsage::Texcoord, 0, o(1).all())
+            .op(MOVA, a(0).all(), &[c(20).lane(0)])
+            .op(program::M4X4, o(1).all(), &operands);
+        let name = format!("a matrix at c[1648 + {index}]");
+        assert_close(&name, returned(&name, &program, &inputs), expected);
+    }
+}
+
 /// A draw binds the rows up to the last that is not zero, and at least one.
 ///
 /// The devices on Windows have no such number.
