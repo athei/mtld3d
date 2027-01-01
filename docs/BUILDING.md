@@ -235,7 +235,9 @@ several at once. `unix/.config/nextest.toml` runs the shared-texture tests
 (`metal::shared_texture`) one at a time: on the paravirtual Metal device of
 the hosted runners, a texture opened over a shared texture's Mach port can
 come back over other, zeroed storage while another process opens and
-releases shared textures.
+releases shared textures. The tests of `encoder::destroyer` take turns too,
+since the largest creates 45000 buffers, and two processes with many buffers at
+once can deadlock the kernel driver of that device (#1484).
 
 Each workspace's `.config/nextest.toml` also sets a per-test limit, so a
 plain `cargo nextest run` gets it as well as `make test-unit`. A test still
@@ -245,8 +247,9 @@ after the default 10 s grace period if it is still running, so a test that
 ignores SIGTERM ends at about 190 s. It then prints `TIMEOUT` with the test's
 name and counts it as failed. The run starts no new tests, lets the running
 ones finish and fails, so a test that never returns ends the leg within
-minutes instead of at the CI job's time limit. The slowest unit test takes a
-few seconds on a hosted runner.
+minutes instead of at the CI job's time limit. A process stuck in the kernel
+driver may outlive SIGKILL, and then the job's limit ends the leg. The slowest
+unit test takes a few seconds on a hosted runner.
 
 Two more targets run unit tests that `make test-unit` leaves out. `make
 test-unit-random` draws random shaders built from AIR and compares them with an
