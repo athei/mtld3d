@@ -51,11 +51,13 @@ E2E_SPAWN_MESSAGE='raw thread spawn in an end-to-end test: use mtld3d_tests::spa
 # which states its scheduling class where it is created. The other sites
 # start threads off a frame's path at the default class: the threads of
 # `d3d9` (Win32 threads under Wine, and the perf-tracking calibration worker
-# in a native build too), and the prewarm and startup workers of
-# `mtld3d-core`. Unit tests and the test crates (`windows/tests`, `unix/e2e`,
-# `unix/conformance`) start threads of their own and are left out. The
-# patterns: a `thread::` path to `Builder`, `spawn` or `scope`, those names in
-# a one-line `thread::{...}` import, a bare `Builder::new`, and `spawn_scoped`.
+# in a native build too), the prewarm and startup workers of `mtld3d-core`,
+# and in its `air_parity` example, which is no part of the renderer, a thread
+# that waits for the end of the process that started this one. Unit tests and
+# the test crates (`windows/tests`, `unix/e2e`, `unix/conformance`) start
+# threads of their own and are left out. The patterns: a `thread::` path to
+# `Builder`, `spawn` or `scope`, those names in a one-line `thread::{...}`
+# import, a bare `Builder::new`, and `spawn_scoped`.
 THREAD_SPAWN='thread::Builder|thread::(spawn|scope)([^A-Za-z0-9_]|$)|thread::\{[^}]*(Builder|spawn|scope)|(^|[^A-Za-z0-9_:])Builder::new([^A-Za-z0-9_]|$)|spawn_scoped'
 THREAD_SPAWN_SITES='unix/unix/src/scheduling.rs
 windows/core/examples/air_parity/own_caches.rs

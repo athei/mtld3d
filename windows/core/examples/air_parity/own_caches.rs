@@ -13,7 +13,10 @@ use std::{
     env,
     ffi::{OsStr, c_char, c_int},
     fs, io,
-    os::unix::{ffi::OsStrExt, process::CommandExt},
+    os::unix::{
+        ffi::OsStrExt,
+        process::{CommandExt, parent_id},
+    },
     path::{Path, PathBuf},
     process::{self, Command, Stdio},
     thread,
@@ -21,7 +24,7 @@ use std::{
 
 /// Names the component. macOS reads it when a process first asks for the directory.
 const SUFFIX: &str = "DIRHELPER_USER_DIR_SUFFIX";
-/// What the component starts with; the number of the first process follows.
+/// What the component starts with; the number of the first process follows and ends it.
 const PREFIX: &str = "mtld3d.air-parity-run.";
 /// `_CS_DARWIN_USER_CACHE_DIR`.
 const USER_CACHE_DIR: c_int = 65_538;
@@ -52,18 +55,22 @@ pub fn root() -> io::Result<PathBuf> {
 /// In that process this calls `work`, but only once its caches are apart.
 pub fn run(work: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
     let text = |error: io::Error| error.to_string();
-    let root = root().map_err(text)?;
     if let Some(name) = env::var_os(SUFFIX) {
-        if name.as_bytes().starts_with(PREFIX.as_bytes()) && root.ends_with(&name) {
-            end_with_first(root);
-            return work();
+        // Before `root`, which makes the directory: a process that is refused leaves none.
+        if name != format!("{PREFIX}{}", parent_id()).as_str() {
+            return Err(format!(
+                "{SUFFIX} is {}, which the process that started this one did not choose",
+                name.display()
+            ));
         }
-        return Err(format!(
-            "{SUFFIX} is {}, and {} is no directory of this run",
-            name.display(),
-            root.display()
-        ));
+        let root = root().map_err(text)?;
+        if !root.ends_with(&name) {
+            return Err(format!("{} is no directory of this run", root.display()));
+        }
+        end_with_first(root);
+        return work();
     }
+    let root = root().map_err(text)?;
     let name = format!("{PREFIX}{}", process::id());
     let caches = root.join(&name);
     if caches.exists() {
