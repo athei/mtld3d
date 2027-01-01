@@ -15,9 +15,19 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 # its own, several at once. The texture the creator holds keeps the creator's
 # writes; only the open misses them. An Apple GPU opens the same storage under
 # the same load.
+#
+# The destroyer's tests run one at a time too. The largest creates 45000 buffers,
+# and two processes with many buffers at once can deadlock the kernel driver of
+# the paravirtual device. Such a process may not end on SIGKILL, so the time
+# limit above may not help (#1484).
 [test-groups]
 shared-texture = { max-threads = 1 }
+many-buffers = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'package(mtld3d-unix) & test(/^metal::shared_texture::/)'
 test-group = 'shared-texture'
+
+[[profile.default.overrides]]
+filter = 'package(mtld3d-unix) & test(/^encoder::destroyer::/)'
+test-group = 'many-buffers'
