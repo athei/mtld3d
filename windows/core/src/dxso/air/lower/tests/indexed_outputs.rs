@@ -239,7 +239,7 @@ fn the_address_register_selects_an_output() {
         .op(MOVA, a(0).write(0b0011), &[r(1).read()])
         .op(MOV, o(1).all().relative(a(0), 0), &[v(2).read()])
         .op(MOV, o(1).write(0b0101).relative(a(0), 1), &[v(3).read()]);
-    refused("", || {
+    refused("o# register requires aL register", || {
         for seed in 1..4 {
             agree_vertex("o[a0]", &program.parse(), PLAIN, &inputs(seed));
         }
