@@ -276,7 +276,7 @@ Composition is for reducing duplication or enforcing an invariant, not for cosme
 - **`FfState`** — shared by the device, state-block save/restore, and tests; the state-block API can't be written without a typed snapshot.
 - **`CursorState`** — holds the D3D9 cursor rules and the overlay sync. Its one platform field, `SystemCursor`, encapsulates the WM_* subclass invariants the rest of `d3d9` shouldn't reach into.
 - **`StageBindings`** — owns the `[CachedComPtr; STAGE_COUNT]` array's refcount accounting plus per-(sampler, type_) latches; the slot-count-bounded loops live there.
-- **`ShaderBindings`** — pairs each stage's shader pointer with its constants array and `populated_rows` watermark.
+- **`ShaderBindings`** — pairs each stage's shader pointer with its constants array and drops a write that repeats the stored values.
 
 Before introducing a new substruct, name the rule it enforces. "These fields are accessed together in `f()`" is not a rule — it's a coincidence of one function's shape. "Same field name + type appears on ≥2 sibling structs" *is* a rule (the `PipelineRsBits` extraction collapsed 10 such fields shared between `PipelineSnapshot` and `RenderStateSnapshot`). When in doubt, leave the fields flat; the next reader can extract once the duplication is real.
 

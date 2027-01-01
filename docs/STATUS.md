@@ -464,14 +464,11 @@ does less than the build Wine loads:
   processing device runs its vertices on the GPU like any other. What it
   changes is the vertex shader float constant file: 8192 rows instead of 256
   for `CreateVertexShader`, `Set`/`GetVertexShaderConstantF`, state blocks and
-  relative reads of a shader that names a row past `c255`, with rows past
-  `c255` bound through the upload ring. `SetSoftwareVertexProcessing`
-  switches only what a mixed device reports (`GetSoftwareVertexProcessing`,
-  `MaxVertexShaderConst`).
+  relative reads, with rows past `c255` bound through the upload ring.
+  `SetSoftwareVertexProcessing` switches only what a mixed device reports
+  (`GetSoftwareVertexProcessing`, `MaxVertexShaderConst`).
   The integer and boolean files stay at 16 registers, and
-  `MaxVertexBlendMatrixIndex` stays at the hardware value. A relative read in
-  a shader that `def`s constants and names no register past `c255` stops at
-  `c255` on such a device too.
+  `MaxVertexBlendMatrixIndex` stays at the hardware value.
 - Legacy remnants: N-patch and RT-patch tessellation, vertex tweening,
   palettized textures. Accepted or rejected per spec, non-functional.
 - The depth formats `D15S1` and `D24X4S4`, whose one- and four-bit stencil no

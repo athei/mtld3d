@@ -75,6 +75,7 @@ mod points;
 mod present_split;
 mod query;
 mod range_fog;
+mod relative_constants;
 mod render_scale;
 mod render_states;
 mod render_target;

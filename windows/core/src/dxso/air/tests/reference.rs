@@ -15,6 +15,7 @@
 use arithmetic::{Options, Rules};
 use epilogue::{Outputs, Placed, Raster, blend};
 use interpreter::{Constants, Fate, Registers, Shader, Thread};
+use mtld3d_types::MAX_PIXEL_SHADER_CONST;
 use number::{Number, Row, Truth, ZERO_ROW, row};
 use rustc_hash::FxHashMap;
 use textures::{Reading, Slot};
@@ -203,6 +204,10 @@ impl Call<'_> {
     fn run(&self, shader: &Shader<'_>, slots: &dyn Fn(u16) -> Slot, threads: &mut [Thread]) {
         let constants = Constants {
             float: &|index| self.constant(index),
+            rows: match self.program.shader_type {
+                ShaderType::Vertex => self.inputs.rows,
+                ShaderType::Pixel => MAX_PIXEL_SHADER_CONST,
+            },
             int: self.inputs.ints,
             bool: self.inputs.bools,
             slots,

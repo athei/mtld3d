@@ -87,6 +87,10 @@ fn operands_that_can_trade_places_are_one_operation() {
     ] {
         assert_ne!(apply(&mut builder, x, y), apply(&mut builder, y, x));
     }
+    let below = builder.icmp(IntCompare::Below, i, j);
+    assert_ne!(builder.icmp(IntCompare::Below, j, i), below);
+    let above = builder.icmp(IntCompare::Below, five, i);
+    assert_eq!(builder.insts[above.0 as usize].args[..2], [five.0, i.0]);
     let shift = builder.shift_right(i, j);
     assert_ne!(builder.shift_right(j, i), shift);
     let left = builder.shift_left(i, j);
@@ -636,6 +640,9 @@ fn integers_and_conditions_fold() {
     let no = builder.bool(false);
     assert_eq!(builder.icmp(IntCompare::Equal, five, four), no);
     assert_eq!(builder.icmp(IntCompare::NotEqual, five, four), yes);
+    assert_eq!(builder.icmp(IntCompare::Below, four, five), yes);
+    assert_eq!(builder.icmp(IntCompare::Below, five, five), no);
+    assert_eq!(builder.icmp(IntCompare::Below, minus_one, five), no);
     assert_eq!(builder.not(yes), no);
     let below = builder.fcmp(FloatCompare::Less, x, y);
     let not_below = builder.fcmp(FloatCompare::UnorderedGreaterEqual, x, y);

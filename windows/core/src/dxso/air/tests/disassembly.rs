@@ -665,6 +665,7 @@ fn comparison(number: u64) -> (&'static str, &'static str) {
         0..16 => ("fcmp", names[index(number)]),
         32 => ("icmp", "eq"),
         33 => ("icmp", "ne"),
+        36 => ("icmp", "ult"),
         _ => panic!("{number} is no known comparison"),
     }
 }

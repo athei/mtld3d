@@ -66,7 +66,7 @@ impl Exception {
 }
 
 /// Every exception: first those of both devices, then those of one.
-pub const TABLE: [Exception; 56] = [
+pub const TABLE: [Exception; 55] = [
     Exception::new(
         "reflection-without-length",
         Reach::Nothing,
@@ -86,13 +86,6 @@ pub const TABLE: [Exception; 56] = [
         Reach::Nothing,
         "A lane of a colour or of a varying the shader does not write is undefined. The devices \
          keep what the target had, the project writes zero. The outputs start open there.",
-    ),
-    Exception::new(
-        "constant-outside-the-file",
-        Reach::Nothing,
-        "The value of a constant a relative index finds outside the file is undefined. Both \
-         devices give zero, the project the row of its buffer or the last one of the file. The \
-         interpreter leaves it open there.",
     ),
     Exception::new(
         "alpha-of-a-disabled-stage",

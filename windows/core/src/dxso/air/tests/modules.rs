@@ -743,6 +743,7 @@ fn full_vertex(emitter: &mut Emitter) -> Vec<u8> {
     }
     textures(builder);
     builder.argument(Argument::VertexNumber);
+    builder.argument(Argument::Buffer(Buffer::VsRows));
     fixed_vertex_outputs(builder, position);
     for semantic in extra_varyings() {
         builder.output(Output::Varying(semantic), position);

@@ -2243,10 +2243,9 @@ colour (`0x00ffffff`), as it does in software mode. That is the kept
 divergence "A mixed device draws its software-sized shaders in hardware
 mode" above. The `todo_wine` checks around it pass inside their todo
 blocks (24717 creation, 24774 the software-mode colour, 24791 the `c256`
-write) or fail inside them (24730 the first draw's `INVALIDCALL`, 24737
-its blank result, and 24825, whose relative read of `c[256]` comes from a
-shader that `def`s `c1` and names no register past `c255`, so its overlay
-still clamps at `c255`), and the runner counts none of them.
+write, 24825 the relative read of `c[256]`) or fail inside them (24730 the
+first draw's `INVALIDCALL` and 24737 its blank result), and the runner
+counts none of them.
 
 ### visual.c/test_map_synchronisation
 Sites: 25296=flaky

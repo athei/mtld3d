@@ -209,6 +209,8 @@ impl Combined {
 pub enum IntCompare {
     Equal = 32,
     NotEqual = 33,
+    /// The first is smaller, both without a sign: a negative number is above every other.
+    Below = 36,
 }
 
 /// The level of detail of a sample.
@@ -1099,9 +1101,13 @@ impl FunctionBuilder {
             return self.bool(match compare {
                 IntCompare::Equal => a == b,
                 IntCompare::NotEqual => a != b,
+                IntCompare::Below => a < b,
             });
         }
-        let (a, b) = self.ordered(a, b);
+        let (a, b) = match compare {
+            IntCompare::Equal | IntCompare::NotEqual => self.ordered(a, b),
+            IntCompare::Below => (a, b),
+        };
         self.share(Inst::with(
             Op::IntCompare,
             Ty::I1,

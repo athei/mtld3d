@@ -16,7 +16,8 @@ use mtld3d_core::{
 use mtld3d_shared::mtl::{
     PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_BUMP_ENV_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT,
     PS_FOG_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_BOOL_CONST_SLOT,
-    VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
+    VS_CONST_ROWS_SLOT, VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT,
+    VS_POS_FIXUP_SLOT,
 };
 
 use super::metal::{Bound, CLEAR, Call, Image, VERTEX_BYTES, bytes};
@@ -243,6 +244,15 @@ impl Inputs {
         }
     }
 
+    /// How many rows of the vertex constants a relative index reaches: all of them.
+    fn rows(slot: u32) -> Bound {
+        let rows = u32::try_from(ROWS).expect("a small number");
+        Bound {
+            bytes: rows.to_le_bytes().to_vec(),
+            ..floats(slot, &[])
+        }
+    }
+
     fn pixel_buffers(&self) -> Vec<Bound> {
         vec![
             self.constants(PS_FLOAT_CONST_SLOT),
@@ -272,6 +282,7 @@ impl Inputs {
             self.constants(VS_FLOAT_CONST_SLOT),
             self.ints(VS_INT_CONST_SLOT),
             self.bools(VS_BOOL_CONST_SLOT),
+            Self::rows(VS_CONST_ROWS_SLOT),
             floats(VS_LOD_SLOT, self.vertex_lod.as_flattened()),
             floats(VS_POS_FIXUP_SLOT, &[0.01, -0.02, 1.0, 1.25, 0.03]),
             floats(VS_DRAW_SLOT, &draw),

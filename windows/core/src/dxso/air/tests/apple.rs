@@ -95,6 +95,7 @@ pub const VERTEX: &[&str] = &[
     r#"!{i32 28, !"air.texture", !"air.location_index", i32 3, i32 1, !"air.sample", !"air.arg_type_name", !"depth2d<float, sample>", !"air.arg_unused"}"#,
     r#"!{i32 29, !"air.sampler", !"air.location_index", i32 3, i32 1, !"air.arg_type_name", !"sampler", !"air.arg_unused"}"#,
     r#"!{i32 30, !"air.vertex_id", !"air.arg_type_name", !"uint", !"air.arg_unused"}"#,
+    r#"!{i32 31, !"air.buffer", !"air.buffer_size", i32 4, !"air.location_index", i32 24, i32 1, !"air.read", !"air.address_space", i32 2, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", i32 4, !"air.arg_type_name", !"uint", !"air.arg_unused"}"#,
 ];
 
 /// The outputs, then the arguments of a pixel function with all of them.

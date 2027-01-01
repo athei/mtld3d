@@ -641,6 +641,12 @@ pub const VS_DRAW_SLOT: u32 = 27;
 /// Bound only for a draw whose vertex shader samples a slot that needs it.
 pub const VS_LOD_SLOT: u32 = 25;
 
+/// Vertex-stage buffer slot of the number of float constant rows bound (`vs_rows`).
+///
+/// One `uint`, never zero: a relative read (`c[a0.x + n]`) at or past it is
+/// zero. Bound only for a draw whose vertex shader has such a read.
+pub const VS_CONST_ROWS_SLOT: u32 = 24;
+
 /// Metal's `setVertexBytes`/`setFragmentBytes` payload cap in bytes.
 ///
 /// A larger inline payload (a `DrawPrimitiveUP` vertex stream past ~200
@@ -728,6 +734,7 @@ const _: () = {
     assert!(VS_BOOL_CONST_SLOT >= VERTEX_STREAM_SLOTS);
     assert!(VS_FLOAT_CONST_SLOT >= VERTEX_STREAM_SLOTS);
     assert!(VS_LOD_SLOT >= VERTEX_STREAM_SLOTS);
+    assert!(VS_CONST_ROWS_SLOT >= VERTEX_STREAM_SLOTS);
     assert!(VS_FLOAT_CONST_SLOT <= 30);
 };
 

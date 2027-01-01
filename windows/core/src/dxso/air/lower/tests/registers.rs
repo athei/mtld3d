@@ -2,6 +2,8 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use mtld3d_types::{MAX_SOFTWARE_VERTEX_SHADER_CONST, MAX_VERTEX_SHADER_CONST};
+
 use super::{
     program::{
         ADD, CMP, DP4, Dst, GREATER, MAD, MOV, MOVA, MUL, NOT, P0, SETP, TEXKILL, VFACE, VPOS, a,
@@ -164,9 +166,9 @@ fn relative_constants_read_the_definitions_of_the_shader() {
     }
 }
 
-/// An index outside the file reads its first or last row, which the shader may define.
+/// An index outside the file finds zero, also where the shader defines the first or last row.
 #[test]
-fn a_relative_index_outside_the_file_stays_in_it() {
+fn a_relative_index_outside_the_file_finds_zero() {
     let program = |last| {
         vertex_with_position()
             .define(last, [0.25, 0.5, 0.75, 1.0])
@@ -184,6 +186,70 @@ fn a_relative_index_outside_the_file_stays_in_it() {
             let name = format!("times {scale}, c{last} defined");
             agree_vertex(&name, &program(last).parse(), PLAIN, &inputs);
         }
+    }
+}
+
+/// The ends of the file and of the numbers an address register holds, one by one.
+#[test]
+fn every_relative_index_finds_its_row_or_zero() {
+    const SMALLEST: f32 = -2_147_483_648.0;
+    const LARGEST: f32 = 2_147_483_520.0;
+    let mut inputs = numbered_rows();
+    for (index, row, defined) in [
+        (SMALLEST, 0.0, 0.0),
+        (-1000.0, 0.0, 0.0),
+        (-201.0, 0.0, 0.0),
+        (-200.0, 0.0, 7.0),
+        (-199.0, 1.0, 1.0),
+        (54.0, 254.0, 254.0),
+        (55.0, 255.0, 8.0),
+        (56.0, 0.0, 0.0),
+        (900.0, 0.0, 0.0),
+        // The sum of 2147483720 is past the largest number with a sign.
+        (LARGEST, 0.0, 0.0),
+    ] {
+        // `c20` names the index, and one program has no definition at all.
+        inputs.set(20, [index; 4]);
+        let start = vertex_with_position().declare(DeclUsage::Texcoord, 0, o(1).all());
+        let ends = start.clone().define(0, [7.0; 4]).define(255, [8.0; 4]);
+        for (kind, start, expected) in [("plain", start, row), ("defined", ends, defined)] {
+            let program = start.op(MOVA, a(0).all(), &[c(20).lane(0)]).op(
+                MOV,
+                o(1).all(),
+                &[c(200).relative(a(0), 0)],
+            );
+            let name = format!("{kind} c[200 + {index}]");
+            let [first, ..] = returned(&name, &program, &inputs);
+            assert!(is_close(first, expected), "{name}: {first}, not {expected}");
+        }
+    }
+}
+
+/// A draw binds the rows up to the last that is not zero, and at least one.
+///
+/// The devices on Windows have no such number.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_relative_index_past_the_rows_bound_finds_zero() {
+    let mut inputs = numbered_rows();
+    inputs.set(0, [3.0, 0.5, 0.25, 1.0]);
+    for (rows, index, expected) in [
+        (1, 0_u16, 3.0),
+        (1, 1, 0.0),
+        (94, 93, 93.0),
+        (94, 94, 0.0),
+        (94, 255, 0.0),
+    ] {
+        inputs.rows = rows;
+        // The index is an attribute, so the shader names no row of its own.
+        inputs.set_attribute(1, [f32::from(index), 0.0, 0.0, 0.0]);
+        let program = vertex_with_position()
+            .declare(DeclUsage::Texcoord, 0, o(1).all())
+            .op(MOVA, a(0).all(), &[v(1).lane(0)])
+            .op(MOV, o(1).all(), &[c(0).relative(a(0), 0)]);
+        let name = format!("row {index} of {rows}");
+        let [first, ..] = returned(&name, &program, &inputs);
+        assert!(is_close(first, expected), "{name}: {first}, not {expected}");
     }
 }
 
@@ -207,24 +273,31 @@ fn far_read(start: Program) -> Program {
 
 /// Only a software device takes a shader that names a register past `c255`.
 ///
-/// Its file has more rows, and a relative index reaches them.
+/// Its file has more rows, and the draw says how many of them hold anything.
 #[test]
-fn a_register_past_the_hardware_file_makes_the_file_larger() {
-    let inputs = numbered_rows();
+fn a_relative_index_reaches_the_rows_of_a_larger_file() {
+    const LARGER: u32 = 2048;
+    let mut inputs = numbered_rows();
     let named = |index: u32| vertex_with_position().op(MOV, r(0).all(), &[c(index).read()]);
     let defined = |index: u32| vertex_with_position().define(index, [1.0; 4]);
     let matrix = |index: u32| {
         let operands = [v(1).read(), c(index).read()];
         vertex_with_position().op(program::M4X4, r(0).all(), &operands)
     };
-    for (name, start, row) in [
-        ("c255", named(255), 255.0),
-        ("c256", named(256), 500.0),
-        ("def c255", defined(255), 255.0),
-        ("def c256", defined(256), 500.0),
-        ("a matrix up to c255", matrix(252), 255.0),
-        ("a matrix up to c256", matrix(253), 500.0),
+    for (name, start, rows, row) in [
+        ("c255", named(255), MAX_VERTEX_SHADER_CONST, 0.0),
+        ("c256", named(256), LARGER, 500.0),
+        ("def c255", defined(255), MAX_VERTEX_SHADER_CONST, 0.0),
+        ("def c256", defined(256), LARGER, 500.0),
+        (
+            "a matrix up to c255",
+            matrix(252),
+            MAX_VERTEX_SHADER_CONST,
+            0.0,
+        ),
+        ("a matrix up to c256", matrix(253), LARGER, 500.0),
     ] {
+        inputs.rows = rows;
         let [first, ..] = returned(name, &far_read(start), &inputs);
         assert!(is_close(first, row), "{name}: row {first}, not {row}");
     }
@@ -242,6 +315,7 @@ fn attempt(failed: &mut Vec<String>, name: &str, part: impl FnOnce()) {
 fn every_row_of_the_software_file_has_a_register() {
     const ROWS: [u16; 7] = [2047, 2048, 4095, 4096, 6143, 6144, 8191];
     let mut inputs = numbered_rows();
+    inputs.rows = MAX_SOFTWARE_VERTEX_SHADER_CONST;
     for row in ROWS {
         inputs.set(row.into(), [f32::from(row), 0.5, 0.25, 1.0]);
     }
@@ -288,19 +362,6 @@ fn every_row_of_the_software_file_has_a_register() {
         assert_close("a matrix", result, [2.0, 4.0, 6.0, 8.0]);
     });
     assert!(failed.is_empty(), "{failed:#?}");
-}
-
-/// The MSL emitter clamps the index only next to definitions, and so does this one.
-#[test]
-fn a_relative_index_is_not_clamped_without_a_definition() {
-    let mut inputs = numbered_rows();
-    inputs.set(20, [400.0; 4]);
-    let program = vertex_with_position()
-        .declare(DeclUsage::Texcoord, 0, o(1).all())
-        .op(MOVA, a(0).all(), &[c(20).lane(0)])
-        .op(MOV, o(1).all(), &[c(100).relative(a(0), 0)]);
-    let [first, ..] = returned("unclamped", &program, &inputs);
-    assert!(is_close(first, 500.0), "row {first}");
 }
 
 #[test]

@@ -88,14 +88,13 @@ pub fn lower<'a>(
     builder.allow_non_finite();
     let inputs = declare_inputs(builder, program, provided_mask)?;
     let end = End::declare(builder);
-    let mut optional = |kind, buffer| {
-        let is_read = usage.reads(kind);
-        is_read.then(|| builder.argument(Argument::Buffer(buffer)))
-    };
+    let mut optional =
+        |is_read: bool, buffer| is_read.then(|| builder.argument(Argument::Buffer(buffer)));
     let buffers = Buffers {
         float: end.float,
-        int: optional(RegKind::ConstInt, Buffer::VsInt),
-        bool: optional(RegKind::ConstBool, Buffer::VsBool),
+        int: optional(usage.reads(RegKind::ConstInt), Buffer::VsInt),
+        bool: optional(usage.reads(RegKind::ConstBool), Buffer::VsBool),
+        rows: optional(program.uses_relative_const_addressing(), Buffer::VsRows),
     };
     let slots = sampling::declare(builder, slots, |slot| {
         (sampling::color_kind(kinds.kind(slot.into())), Read::Color)
@@ -122,7 +121,7 @@ pub fn lower<'a>(
         linkage,
         writes_fog: false,
     };
-    let constants = Constants::new(program, &usage, buffers);
+    let constants = Constants::new(builder, program, buffers);
     let interface = Interface::Vertex(outputs);
     let mut lowering = Lowering::new(workspace, program, constants, samplers, interface);
     lowering.inputs = inputs;

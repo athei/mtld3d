@@ -26,7 +26,7 @@ pub const CONSTANT_ROWS: usize = 256;
 /// The pixel pipeline exposes fewer float constants than the vertex one
 /// (224 vs 256), so a pixel write past row 223 is `D3DERR_INVALIDCALL`.
 /// Fits within the shared [`CONSTANT_ROWS`] mirror.
-pub const PS_FLOAT_CONSTANT_LIMIT: usize = 224;
+pub const PS_FLOAT_CONSTANT_LIMIT: usize = mtld3d_types::MAX_PIXEL_SHADER_CONST as usize;
 /// Integer constant registers (`i0..i15`), each an `int4`.
 ///
 /// The SM2/SM3 ceiling — D3DCAPS9 has no per-device override for this

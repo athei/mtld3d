@@ -127,8 +127,9 @@ pub fn lower<'a>(
         float: end.float,
         int,
         bool,
+        rows: None,
     };
-    let constants = Constants::new(program, &usage, buffers);
+    let constants = Constants::new(builder, program, buffers);
     let samplers = Samplers { slots, tables };
     let mut lowering = Lowering::new(workspace, program, constants, samplers, interface);
     if usage.hides_rounds() {

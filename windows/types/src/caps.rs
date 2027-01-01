@@ -65,6 +65,9 @@ pub const MAX_VERTEX_SHADER_CONST: u32 = 256;
 /// device processes vertices in software.
 pub const MAX_SOFTWARE_VERTEX_SHADER_CONST: u32 = 8192;
 
+/// Float constant registers an SM3 pixel shader can address (`c0`..`c223`).
+pub const MAX_PIXEL_SHADER_CONST: u32 = 224;
+
 /// `D3DVS_VERSION(major, minor)`: the value reported as `D3DCAPS9::VertexShaderVersion`.
 ///
 /// D3D9 packs a shader version as `0xFFFE_<major><minor>` for vertex shaders;
