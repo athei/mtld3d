@@ -12,7 +12,7 @@ use mtld3d_core::display_mode::{served_modes, served_sizes};
 use mtld3d_tests::{
     CHILD_BOUND, ChildEnd, Harness, PosVertex, StateBlock, Texture, TexturedVertex,
     assert_child_passed_one_test, assert_child_started_one_test, assert_pixel_eq, config_var,
-    copy_test_executable, current_test_path, run_child, spawn_scoped,
+    copy_test_executable, current_test_path, display_mode_holder, run_child, spawn_scoped,
 };
 use mtld3d_types::{
     Caps2, D3D_OK, D3DDISPLAYMODE, D3DERR_DEVICENOTRESET, D3DERR_INVALIDCALL, D3DERR_NOTAVAILABLE,
@@ -2670,6 +2670,26 @@ fn reset_balances_device_refcount() {
         base,
         "resize Reset must not leak a device reference",
     );
+}
+
+#[test]
+fn the_display_mode_names_its_holder_until_it_is_given_back() {
+    // What a test that waited too long for the mode reports: the test that
+    // holds it now, and never one that has given it back.
+    let name = current_test_path();
+    let h = Harness::factory_only();
+    h.hold_display_mode();
+    let held = display_mode_holder();
+    let seconds = held
+        .strip_prefix(&format!("held by {name} for "))
+        .and_then(|rest| rest.strip_suffix(" s"));
+    assert!(
+        seconds.is_some_and(|seconds| seconds.parse::<u64>().is_ok()),
+        "while this test holds the mode: {held}"
+    );
+    drop(h);
+    let after = display_mode_holder();
+    assert!(!after.contains(&name), "after it gave it back: {after}");
 }
 
 #[test]

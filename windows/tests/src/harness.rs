@@ -102,16 +102,36 @@ const CHILD_POLL: Duration = Duration::from_millis(20);
 /// its harness, so it keeps that window responsive between looks
 /// ([`MODESET_POLL`]).
 static MODESET: Mutex<ModeSet> = Mutex::new(ModeSet {
-    lock: None,
+    hold: None,
     released: None,
 });
 
 /// Whether a harness of this process holds the display mode, and when it was last given back.
 struct ModeSet {
-    /// The locked machine-wide file while a harness holds the mode.
-    lock: Option<File>,
+    /// The hold while a harness has the mode, gone with the lock it owns.
+    hold: Option<Hold>,
     /// When this process last gave the mode back.
     released: Option<Instant>,
+}
+
+/// One harness's hold on the display mode.
+struct Hold {
+    /// The locked machine-wide file, which closing unlocks.
+    _lock: File,
+    /// The thread that took the mode, which carries its test's name.
+    by: String,
+    /// When it took the mode.
+    since: Instant,
+}
+
+impl Hold {
+    fn describe(&self) -> String {
+        format!(
+            "held by {} for {} s",
+            self.by,
+            self.since.elapsed().as_secs()
+        )
+    }
 }
 
 /// How long a process waits after giving the display mode back before it asks again.
@@ -137,6 +157,12 @@ const MODESET_HANDOFF_PAUSE: Duration = Duration::from_millis(150);
 /// this often. Each look is one `try_lock`, of the mutex or of the file.
 const MODESET_POLL: Duration = Duration::from_millis(10);
 
+/// How long a thread waits for another harness before it says on stderr who holds the mode.
+///
+/// Longer than the waits of an ordinary run, which stay below 15 s on a hosted
+/// runner, and shorter than any bound a test or the runner puts on a wait.
+const MODESET_SLOW_WAIT: Duration = Duration::from_secs(20);
+
 /// The lock file's name in the directory `platform::display_mode_lock_dir` names.
 const MODESET_LOCK_FILE: &str = "e2e-display-mode.lock";
 
@@ -153,26 +179,81 @@ fn take_display_mode() {
     if let Some(released) = mode.released {
         platform::pause_responsive(MODESET_HANDOFF_PAUSE.saturating_sub(released.elapsed()));
     }
-    mode.lock = Some(lock_machine_display_mode());
+    mode.hold = Some(Hold {
+        _lock: lock_machine_display_mode(),
+        by: this_thread(),
+        since: Instant::now(),
+    });
 }
 
 /// This process's display-mode record, once no other thread uses it and no harness holds the mode.
 ///
 /// Looks with `try_lock` and waits between looks keeping its windows responsive,
 /// so a thread that owns a window never sits in the mutex while another
-/// thread of the process waits for the machine-wide lock under it.
+/// thread of the process waits for the machine-wide lock under it. A wait of
+/// [`MODESET_SLOW_WAIT`] is announced on stderr with the holder, once.
 fn wait_for_this_process_turn() -> MutexGuard<'static, ModeSet> {
+    let asked = Instant::now();
+    let mut announced = false;
     loop {
-        let mode = match MODESET.try_lock() {
-            Ok(mode) => Some(mode),
-            Err(sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-            Err(sync::TryLockError::WouldBlock) => None,
-        };
-        if let Some(mode) = mode.filter(|mode| mode.lock.is_none()) {
-            return mode;
+        if let Some(mode) = look_at_mode() {
+            let Some(hold) = &mode.hold else {
+                return mode;
+            };
+            let waited = asked.elapsed();
+            if !announced && waited >= MODESET_SLOW_WAIT {
+                let holder = hold.describe();
+                drop(mode);
+                eprintln!(
+                    "[e2e] {} has waited {} s for the display mode, {holder}",
+                    this_thread(),
+                    waited.as_secs()
+                );
+                announced = true;
+            }
         }
         platform::wait_responsive(MODESET_POLL);
     }
+}
+
+/// This process's display-mode record, or `None` while another thread uses it.
+fn look_at_mode() -> Option<MutexGuard<'static, ModeSet>> {
+    match MODESET.try_lock() {
+        Ok(mode) => Some(mode),
+        Err(sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(sync::TryLockError::WouldBlock) => None,
+    }
+}
+
+/// Who holds the session's display mode now, for the message of a test that waited too long.
+///
+/// `held by <test> for <n> s`, `free`, or that a test of this process is taking
+/// it. It never waits for the holder, which keeps no lock of this process: only
+/// a thread that is taking the mode sits in the record, for the hand-off pause
+/// and for as long as another process has the machine-wide lock. Which of the
+/// two it is, the record does not say.
+#[must_use]
+pub fn display_mode_holder() -> String {
+    let give_up = Instant::now() + 2 * MODESET_HANDOFF_PAUSE;
+    loop {
+        if let Some(mode) = look_at_mode() {
+            return mode
+                .hold
+                .as_ref()
+                .map_or_else(|| "free".to_owned(), Hold::describe);
+        }
+        if Instant::now() >= give_up {
+            return "being taken by a test of this process, which may be waiting for another process"
+                .to_owned();
+        }
+        platform::wait_responsive(MODESET_POLL);
+    }
+}
+
+/// The name of this thread, which is its test's.
+fn this_thread() -> String {
+    let thread = std::thread::current();
+    thread.name().unwrap_or("an unnamed thread").to_owned()
 }
 
 /// Give the session's display mode back.
@@ -181,7 +262,7 @@ fn wait_for_this_process_turn() -> MutexGuard<'static, ModeSet> {
 /// The threads waiting for the mode see it free at their next look.
 fn release_display_mode() {
     let mut mode = MODESET.lock().unwrap_or_else(PoisonError::into_inner);
-    mode.lock = None;
+    mode.hold = None;
     mode.released = Some(Instant::now());
 }
 

@@ -15,6 +15,7 @@ use mtld3d_core::display_mode::{
 };
 use mtld3d_tests::{
     Harness, HarnessConfig, WindowStyle, assert_pixel_eq, create_window, destroy_window,
+    display_mode_holder,
     os::{
         Activation, GWL_STYLE, HarnessWin32, OsWindowStyle, Rect, SC_RESTORE, WM_ACTIVATEAPP,
         WM_SYSCOMMAND, WS_CAPTION, WS_EX_TOPMOST, WS_MINIMIZE, WS_POPUP, WS_VISIBLE, activation,
@@ -1645,8 +1646,9 @@ fn concurrent_retargets_deliver_every_window_message_to_its_own_device() {
             holding_receiver
                 .recv_timeout(FULLSCREEN_PROGRESS_TIMEOUT)
                 .is_ok(),
-            "the fullscreen worker did not take the display mode within {} seconds",
+            "the fullscreen worker did not take the display mode within {} seconds; it is {}",
             FULLSCREEN_PROGRESS_TIMEOUT.as_secs(),
+            display_mode_holder(),
         );
         let windowed: Vec<_> = progress_receivers
             .into_iter()
