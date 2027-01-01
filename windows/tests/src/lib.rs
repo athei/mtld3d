@@ -33,7 +33,7 @@ mod vtbl;
 pub use harness::{
     CHILD_BOUND, ChildEnd, DrawIndexedUpParams, Factory, Harness, HarnessConfig, UNWRITTEN,
     assert_child_passed_one_test, assert_child_started_one_test, config_value, config_var,
-    extended::SharedHandle, render_scale_is_identity, run_child,
+    display_mode_holder, extended::SharedHandle, render_scale_is_identity, run_child,
 };
 pub use in_flight::{current_test_path, spawn_scoped, tests_run_one_at_a_time};
 pub use pixel::{Rgba8, assert_pixel_approx, assert_pixel_eq};
