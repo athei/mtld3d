@@ -1,6 +1,7 @@
 //! Unit tests for the metrics file parser.
 
 use super::*;
+use crate::test_dir::TestDir;
 
 const GOOD: &str = "\
 # written by the benchmark
@@ -150,12 +151,10 @@ fn the_benchmark_comes_from_the_file_name() {
 
 #[test]
 fn a_read_error_names_the_file_and_the_line() {
-    let dir = std::env::temp_dir().join(format!("mtld3d-metrics-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("bench-metrics");
     let path = dir.join("bench-b.metrics");
     fs::write(&path, "meta b arch x86\nmetric b x 1 ms lower slow\n").unwrap();
     let reason = read(&path).unwrap_err();
-    fs::remove_dir_all(&dir).unwrap();
     assert!(
         reason.starts_with(&format!("{}:2: ", path.display())),
         "{reason}"

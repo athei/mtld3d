@@ -26,12 +26,7 @@
 //! on a worker carrying the test's name and its thread id is charged to
 //! that test with no serial round.
 
-use std::{
-    collections::VecDeque,
-    path::PathBuf,
-    sync::atomic::{AtomicU32, Ordering},
-    time::Duration,
-};
+use std::{collections::VecDeque, path::PathBuf, time::Duration};
 
 use super::{
     BinaryOutcome, GpuHang, Launcher, ListError, ProcessEnd, Report, TestResult, Verdict,
@@ -43,6 +38,7 @@ use crate::{
     libtest::Parser,
     run::{Cause, ExitKind},
     stall::is_deadlock,
+    test_dir::TestDir,
 };
 
 /// The pid every scripted process ends under, so a test knows the file's name.
@@ -88,7 +84,7 @@ struct Scripted {
     /// `(names, threads)` of every process launched.
     launched: Vec<(Option<Vec<String>>, u32)>,
     /// A directory of this launcher's own, so tests running at once do not share one.
-    log_dir: PathBuf,
+    log_dir: TestDir,
     /// The layer log of the process that ended last, as the script gave it.
     layer: Option<&'static str>,
     /// Whether the `--list` process is one that does not exit.
@@ -101,19 +97,13 @@ struct Scripted {
 
 impl Scripted {
     fn new(tests: &[&'static str], scripts: Vec<Script>) -> Self {
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let log_dir = std::env::temp_dir().join(format!(
-            "mtld3d-e2e-attr-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
         Self {
             batch_size: usize::MAX,
             serial_batch_size: usize::MAX,
             tests: tests.to_vec(),
             scripts: scripts.into(),
             launched: Vec::new(),
-            log_dir,
+            log_dir: TestDir::new("e2e-attr"),
             layer: None,
             list_unreaped: false,
             stacks: "",

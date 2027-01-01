@@ -41,7 +41,7 @@ const STDERR_EXT: &str = "stderr";
 /// executable have logged, which a few runs of the suite do.
 const LAYER_LOG_EXT: &str = "layer-log";
 
-/// The extension of the record of a silent process: `<binary>-<pid>.stall-log`.
+/// The extension of the record of a silent process, see [`keep_stall`].
 const STALL_LOG_EXT: &str = "stall-log";
 
 /// How many of the process's own stderr lines a report shows.
@@ -479,10 +479,10 @@ pub fn keep_process(dir: &Path, binary: &str, end: &ProcessEnd) -> Result<PathBu
 /// the test that would keep its log is what hangs.
 fn report_silence(dir: &Path, exe: &Path, pid: u32, system_stacks: bool) -> bool {
     // Before the process has logged anything the directory may not be there;
-    // `keep_text` reports one that cannot be made.
+    // `keep_stall` reports one that cannot be made.
     let _ = fs::create_dir_all(dir);
     let record = stall::record(pid, dir, system_stacks);
-    match keep_text(dir, &binary_name(exe), pid, STALL_LOG_EXT, &record.text) {
+    match keep_stall(dir, &binary_name(exe), pid, &record.text) {
         Ok(path) => eprintln!(
             "[e2e] process {pid} has reported nothing for half its timeout; its state is in {}",
             path.display()
@@ -507,11 +507,47 @@ fn report_silence(dir: &Path, exe: &Path, pid: u32, system_stacks: bool) -> bool
     record.deadlocked
 }
 
-/// Write one retained account using the same per-kind file budget.
+/// Write the record of one silence of the process `pid` and name the file.
+///
+/// The file is `<binary>-<pid>.stall-log`. A process that goes on can fall
+/// silent again, and the record of that is `<binary>-<pid>-2.stall-log`, then `-3`.
+/// The number follows the highest one there, since [`prune`] removes the lowest first.
+fn keep_stall(dir: &Path, binary: &str, pid: u32, text: &str) -> Result<PathBuf, String> {
+    let first = format!("{binary}-{pid}");
+    let highest = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| stall_number(&entry.ok()?.path(), &first))
+        .max();
+    let stem = highest.map_or_else(
+        || first.clone(),
+        |highest| format!("{first}-{}", highest + 1),
+    );
+    keep_named(dir, &stem, STALL_LOG_EXT, text)
+}
+
+/// Which record of the process named `first` the file is, 1 for the one without a number.
+fn stall_number(path: &Path, first: &str) -> Option<u32> {
+    if path.extension()? != STALL_LOG_EXT {
+        return None;
+    }
+    let rest = path.file_stem()?.to_str()?.strip_prefix(first)?;
+    if rest.is_empty() {
+        return Some(1);
+    }
+    rest.strip_prefix('-')?.parse().ok()
+}
+
+/// Write one retained account under the process's name, over an earlier one of its kind.
 fn keep_text(dir: &Path, binary: &str, pid: u32, ext: &str, text: &str) -> Result<PathBuf, String> {
+    keep_named(dir, &format!("{binary}-{pid}"), ext, text)
+}
+
+/// Write one retained account using the same per-kind file budget.
+fn keep_named(dir: &Path, stem: &str, ext: &str, text: &str) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     prune(dir, ext, KEEP - 1);
-    let path = dir.join(format!("{binary}-{pid}.{ext}"));
+    let path = dir.join(format!("{stem}.{ext}"));
     fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }

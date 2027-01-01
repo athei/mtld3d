@@ -326,9 +326,7 @@ fn the_samples_of_a_target_split_a_shader_in_air_only() {
 fn prewarmed(language: ShaderLanguage) -> (Vec<(u64, String)>, usize) {
     use objc2::rc::Retained;
 
-    let name = format!("mtld3d-prewarm-{}-{language:?}", std::process::id());
-    let dir = std::env::temp_dir().join(name);
-    std::fs::create_dir_all(&dir).expect("a directory");
+    let dir = crate::test_dir::TestDir::new("prewarm");
     let path = dir.join("mtld3d_shaders.bin");
     std::fs::write(&path, STORED_FILE).expect("the cache file");
     append_pair(&path).expect("the pair is added");
@@ -345,7 +343,6 @@ fn prewarmed(language: ShaderLanguage) -> (Vec<(u64, String)>, usize) {
     libraries.sort();
     let pipelines = warm.pipelines.len();
     drop(warm);
-    std::fs::remove_dir_all(&dir).expect("the directory goes");
     (libraries, pipelines)
 }
 

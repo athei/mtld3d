@@ -36,6 +36,9 @@ mod report;
 mod run;
 mod select;
 mod stall;
+#[cfg(test)]
+#[path = "../../shared/src/test_dir.rs"]
+mod test_dir;
 mod tool;
 
 use std::{collections::BTreeSet, path::Path, process::ExitCode};

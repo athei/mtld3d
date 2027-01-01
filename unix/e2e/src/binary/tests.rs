@@ -7,14 +7,15 @@ use std::{
 
 use super::{
     BinaryLauncher, COMMAND_LINE_UNITS, FATAL_LINES, KEEP, LAYER_LOG_EXT, PROCESS_LOG_EXT,
-    argument_units, binary_name, fitting_prefix, keep_layer_log, keep_process, keep_stderr,
-    layer_tail, stderr_tail, test_arguments,
+    STALL_LOG_EXT, argument_units, binary_name, fitting_prefix, keep_layer_log, keep_process,
+    keep_stall, keep_stderr, layer_tail, stderr_tail, test_arguments,
 };
 use crate::{
     attribute::{
         BinaryOutcome, GpuHang, Launcher as _, ProcessEnd, Report, TestResult, Verdict, run_binary,
     },
     run::{Cause, Exit, ExitKind, Loader},
+    test_dir::TestDir,
 };
 
 const DRIVER_HANG: &str = "Caused GPU Hang Error \
@@ -54,11 +55,8 @@ impl Report for FiledLog {
 }
 
 /// A fresh directory under the temp dir, named after the test using it.
-fn dir(tag: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("mtld3d-e2e-stderr-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&path);
-    std::fs::create_dir_all(&path).expect("temp dir");
-    path
+fn dir(tag: &str) -> TestDir {
+    TestDir::new(&format!("e2e-stderr-{tag}"))
 }
 
 /// Dozens of the `fixme:dbghelp` lines Wine prints around a backtrace.
@@ -159,6 +157,59 @@ fn the_kept_files_are_capped_per_kind_and_never_touch_the_layers_logs() {
     assert_eq!(kept(LAYER_LOG_EXT), KEEP);
     assert_eq!(kept(PROCESS_LOG_EXT), KEEP);
     assert_eq!(kept("log"), 1, "a live process's log is not the runner's");
+}
+
+#[test]
+fn each_silence_of_a_process_keeps_a_record_of_its_own() {
+    let dir = dir("stalls");
+    let keep = |pid, text| keep_stall(&dir, "e2e", pid, text).expect("kept");
+    let kept = [
+        keep(7, "first"),
+        keep(7, "second"),
+        keep(8, "other"),
+        keep(7, "third"),
+    ];
+    assert_eq!(
+        kept,
+        [
+            dir.join("e2e-7.stall-log"),
+            dir.join("e2e-7-2.stall-log"),
+            dir.join("e2e-8.stall-log"),
+            dir.join("e2e-7-3.stall-log"),
+        ]
+    );
+    let texts = kept.map(|path| std::fs::read_to_string(path).expect("read"));
+    assert_eq!(texts, ["first", "second", "other", "third"]);
+}
+
+#[test]
+fn stall_records_are_capped_and_the_newest_has_the_highest_number() {
+    let dir = dir("stalls-capped");
+    let last = KEEP + 3;
+    for number in 1..=last {
+        let text = format!("state {number}");
+        let path = keep_stall(&dir, "e2e", 7, &text).expect("kept");
+        let name = if number == 1 {
+            "e2e-7.stall-log".to_owned()
+        } else {
+            format!("e2e-7-{number}.stall-log")
+        };
+        assert_eq!(path, dir.join(name));
+    }
+    let newest = dir.join(format!("e2e-7-{last}.stall-log"));
+    let text = std::fs::read_to_string(newest).expect("the newest record");
+    assert_eq!(text, format!("state {last}"));
+    let kept = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == STALL_LOG_EXT)
+        })
+        .count();
+    assert_eq!(kept, KEEP);
 }
 
 #[test]
@@ -505,7 +556,6 @@ fn large_recovery_launches_bounded_processes_and_keeps_the_primary_failure() {
             .lines()
             .all(|line| line.parse::<usize>().unwrap() < COMMAND_LINE_UNITS)
     );
-    std::fs::remove_dir_all(log_dir).unwrap();
 }
 
 #[test]
@@ -567,7 +617,6 @@ unterminated stderr' >&2\nexit 5\n";
         assert_eq!(log.notes.len(), 1);
         assert!(log.notes[0].contains("exit code 5"));
         assert!(log.notes[0].contains(kept.to_str().unwrap()));
-        std::fs::remove_dir_all(root).expect("remove fixture");
     }
 }
 
@@ -614,7 +663,6 @@ fn clean_and_declared_exits_keep_no_abnormal_bundle() {
             !log_dir.exists(),
             "clean completion needs no diagnostic directory"
         );
-        std::fs::remove_dir_all(root).expect("remove fixture");
     }
 }
 
@@ -650,22 +698,22 @@ fn completed_process_retention_error_preserves_the_verdict() {
     assert!(log.notes[0].contains("exit code 5"));
     assert!(log.notes[0].contains("could not be kept"));
     assert!(log.notes[0].contains(".process-log"));
-    std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
 /// A launcher of `e2e.exe` whose layer log for `pid` is a directory, so no read of it succeeds.
-fn launcher_with_unreadable_log(tag: &str, pid: u32) -> BinaryLauncher {
+fn launcher_with_unreadable_log(tag: &str, pid: u32) -> (TestDir, BinaryLauncher) {
     let dir = dir(tag);
     std::fs::create_dir_all(dir.join(mtld3d_shared::log_paths::log_file_name("e2e", pid)))
         .expect("unreadable log");
-    BinaryLauncher::new(
+    let launcher = BinaryLauncher::new(
         Loader::Direct,
         &dir.join("e2e.exe"),
         Some(&dir),
         Duration::from_secs(1),
         Box::new(|_| {}),
     )
-    .expect("launcher")
+    .expect("launcher");
+    (dir, launcher)
 }
 
 fn exit(pid: u32, kind: ExitKind) -> Exit {
@@ -679,7 +727,7 @@ fn exit(pid: u32, kind: ExitKind) -> Exit {
 
 #[test]
 fn an_unreadable_layer_log_does_not_drop_an_unreaped_process() {
-    let launcher = launcher_with_unreadable_log("unreadable", 7);
+    let (_dir, launcher) = launcher_with_unreadable_log("unreadable", 7);
     let kind = ExitKind::Unreaped(Cause::Silent(Duration::from_secs(1)));
     let end = launcher
         .process_end(exit(7, kind), "stdout\n".to_owned(), false)
@@ -700,25 +748,26 @@ fn an_unreadable_layer_log_does_not_drop_an_unreaped_process() {
     assert!(why.contains("could not read"), "{why}");
 }
 
-/// A launcher of a shell script that plays the test binary's `--list`.
-fn listing(tag: &str, body: &str, timeout: Duration) -> BinaryLauncher {
+/// A launcher of a shell script that plays the test binary's `--list`, and its directory.
+fn listing(tag: &str, body: &str, timeout: Duration) -> (TestDir, BinaryLauncher) {
     let dir = dir(tag);
     let exe = dir.join("e2e.sh");
     std::fs::write(&exe, body).expect("script");
-    BinaryLauncher::new(
+    let launcher = BinaryLauncher::new(
         Loader::Wine(PathBuf::from("/bin/sh")),
         &exe,
         Some(&dir),
         timeout,
         Box::new(|_| {}),
     )
-    .expect("launcher")
+    .expect("launcher");
+    (dir, launcher)
 }
 
 #[test]
 fn a_silent_process_leaves_its_state_and_the_log_its_child_has_open() {
     let children = dir("silent-child");
-    let mut launcher = listing(
+    let (_dir, mut launcher) = listing(
         "silent-state",
         &format!(
             "exec 3>'{0}/workload-77.log'\necho 'last line of the child' >&3\n\
@@ -760,7 +809,7 @@ fn a_silent_process_leaves_its_state_and_the_log_its_child_has_open() {
 /// process has half its timeout left then, however loaded the machine is.
 fn end_after_a_deadlock(tag: &str, before: &str, after: &str) -> ProcessEnd {
     let body = format!("{before}until [ -e recorded ]; do sleep 0.1; done\n{after}");
-    let mut launcher = listing(tag, &body, Duration::from_secs(8));
+    let (_dir, mut launcher) = listing(tag, &body, Duration::from_secs(8));
     let recorded = launcher.log_dir.join("recorded");
     let mut records = 0;
     let end = launcher
@@ -789,12 +838,12 @@ fn a_test_that_passes_after_the_record_ends_the_deadlock() {
 
 #[test]
 fn a_benchmark_is_never_sampled() {
-    let mut launcher = listing(
+    let (_dir, launcher) = listing(
         "silent-benchmark",
         "echo 'test a::one ... ok'\nsleep 30\n",
         Duration::from_millis(500),
-    )
-    .ignored_only(true);
+    );
+    let mut launcher = launcher.ignored_only(true);
     let end = launcher.run(None, 1, &mut |_| {}).expect("an end");
     assert!(
         !launcher
@@ -807,7 +856,7 @@ fn a_benchmark_is_never_sampled() {
 #[test]
 fn a_silent_list_after_a_silent_process_fails_the_tests_that_were_running() {
     let limit = Duration::from_millis(500);
-    let mut launcher = listing(
+    let (_dir, mut launcher) = listing(
         "silent-twice",
         "case \"$*\" in *--list*) cp notes at-list; ls *.stderr >>at-list; \
          echo listing >&2; exec sleep 30;; esac\n\

@@ -29,6 +29,7 @@ use crate::{
         input::ShaderInput,
     },
     tagged::{FieldReader, FieldWriter},
+    test_dir::TestDir,
 };
 
 /// A cache file of format 23 with the records of [`stored_shaders`] and [`stored_recipes`].
@@ -70,16 +71,9 @@ fn magic_count(bytes: &[u8]) -> usize {
         .count()
 }
 
-/// An empty directory under the system temp root, unique to this process and this call.
-fn scratch_dir(tag: &str) -> std::path::PathBuf {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!(
-        "mtld3d-shader-cache-{tag}-{}-{seq}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).expect("create scratch dir");
-    dir
+/// An empty directory of the calling test's own, which goes with the test.
+fn scratch_dir(tag: &str) -> TestDir {
+    TestDir::new(&format!("shader-cache-{tag}"))
 }
 
 /// Append one record to the cache file at `path`, creating the file when absent.
@@ -285,7 +279,6 @@ fn load_repairs_a_torn_tail_before_another_writer_appends() {
     let records = read_records(&std::fs::read(&path).expect("read repaired cache"));
     assert_eq!(records.shaders, entries);
     assert!(!records.needs_compaction);
-    std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
 #[test]
@@ -337,7 +330,6 @@ fn duplicate_recipes_share_shader_records_after_compaction() {
     assert_eq!(records.shaders, entries);
     assert!(records.pipelines == [first, second]);
     assert!(!records.needs_compaction);
-    std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
 #[test]
@@ -622,7 +614,6 @@ fn open_for_append_writes_one_header_across_writers() {
     assert_eq!(read_header(&bytes), Ok(CacheHeader::CURRENT));
     let (read, _) = read_shaders(&bytes);
     assert_eq!(read, entries);
-    std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
 #[test]
@@ -649,7 +640,6 @@ fn concurrent_open_for_append_writes_one_header() {
     assert_eq!(read_header(&bytes), Ok(CacheHeader::CURRENT));
     let (read, _) = read_shaders(&bytes);
     assert_eq!(read.len(), usize::from(WRITERS));
-    std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
 #[test]
@@ -672,7 +662,6 @@ fn compact_renames_one_dense_file_into_place() {
     // The temporary is renamed rather than left beside the cache file.
     let leftovers = std::fs::read_dir(&dir).expect("list scratch dir").count();
     assert_eq!(leftovers, 2);
-    std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
 #[test]
@@ -700,7 +689,6 @@ fn append_and_compaction_race_does_not_lose_records() {
     let bytes = std::fs::read(&path).expect("read raced cache");
     let records = read_records(&bytes);
     assert_eq!(records.shaders.len(), usize::from(ROUNDS) + 1);
-    std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
 #[test]
@@ -740,7 +728,6 @@ fn concurrent_loaders_and_writers_observe_valid_records() {
         panic!("completed cache stopped being current");
     };
     assert_eq!(records.shaders.len(), usize::from(WRITERS * ROUNDS + 1));
-    std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
 #[test]
@@ -756,7 +743,6 @@ fn load_invalidates_stale_versions_under_lock() {
         CacheLoad::InvalidatedVersion(_)
     ));
     assert!(!path.exists());
-    std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
 #[test]
@@ -853,7 +839,6 @@ fn read_inventory_file_leaves_a_torn_or_foreign_file_untouched() {
         read_inventory_file(&dir.join("absent.bin")),
         Err(InventoryError::Io(_))
     ));
-    std::fs::remove_dir_all(&dir).expect("remove scratch dir");
 }
 
 /// The programs in the stored file, written for this test.

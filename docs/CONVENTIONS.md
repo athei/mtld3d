@@ -185,6 +185,8 @@ Two things do not move. A `#[cfg(test)]` helper that is an inherent method on a 
 
 A test takes its Metal device from the `test_device` of its crate (`unix/unix/src/metal/test_device.rs`, `windows/core/src/dxso/test_device.rs`), never from `MTLCreateSystemDefaultDevice`. Every process that calls that function leaves a Mach port in `WindowServer` for good, each test is a process, and at some 300,000 ports macOS logs the user out.
 
+A directory a test makes is removed by the `Drop` of a value the test holds, never by a last line of the test, which a failed assertion skips. That value is a `TestDir` (`unix/shared/src/test_dir.rs`, which a crate includes by its path), or a fixture type with a `Drop` of its own.
+
 Watch relative paths on the way out: `include_str!` resolves against the containing file, so a path that was `../tests/fixtures/x.txt` inline becomes `../../tests/fixtures/x.txt` one directory down.
 
 ## End-to-end tests are listed in `COVERAGE.md`

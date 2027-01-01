@@ -1,9 +1,7 @@
 //! Unit tests for which runs a confirmation run decides and how it settles their regressed rows.
 
-use std::path::PathBuf;
-
 use super::*;
-use crate::bench::compare::BenchReport;
+use crate::{bench::compare::BenchReport, test_dir::TestDir};
 
 fn row(metric: &str, change: &str, verdict: Verdict) -> Row {
     Row {
@@ -209,11 +207,9 @@ fn a_confirmation_run_that_regresses_nothing_again_passes() {
     assert!(settle(&first, &changed).failed());
 }
 
-/// An A/B directory in a temporary directory whose base round 0 holds `files`, name and text.
-fn ab_dir(tag: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("mtld3d-bench-confirm-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
+/// An A/B directory whose base round 0 holds `files`, name and text.
+fn ab_dir(files: &[(&str, &str)]) -> TestDir {
+    let dir = TestDir::new("bench-confirm");
     let round = dir.join("base").join("0");
     fs::create_dir_all(&round).unwrap();
     for (name, text) in files {
@@ -224,23 +220,20 @@ fn ab_dir(tag: &str, files: &[(&str, &str)]) -> PathBuf {
 
 #[test]
 fn the_confirmation_run_selects_each_regressed_benchmark_by_its_test_once() {
-    let dir = ab_dir(
-        "filters",
-        &[
-            (
-                "buffers",
-                "meta buffers test bench_buffers::dynamic_buffer_churn\n",
-            ),
-            (
-                "api_call_cost",
-                "meta api_call_cost test bench_api_cost::api_call_cost\n",
-            ),
-            (
-                "host_emit_synthetic_ff",
-                "meta host_emit_synthetic_ff kind host\n",
-            ),
-        ],
-    );
+    let dir = ab_dir(&[
+        (
+            "buffers",
+            "meta buffers test bench_buffers::dynamic_buffer_churn\n",
+        ),
+        (
+            "api_call_cost",
+            "meta api_call_cost test bench_api_cost::api_call_cost\n",
+        ),
+        (
+            "host_emit_synthetic_ff",
+            "meta host_emit_synthetic_ff kind host\n",
+        ),
+    ]);
     let first = comparison(vec![
         (
             "api_call_cost",
@@ -286,7 +279,6 @@ fn the_confirmation_run_selects_each_regressed_benchmark_by_its_test_once() {
             .unwrap_err()
             .contains("no meta test line")
     );
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// Write an A/B run of three rounds of one benchmark into `dir`, the candidate's frame `scale`d.
@@ -327,9 +319,7 @@ fn write_run_with_draws(dir: &Path, scale: f64, cand_draws: f64) {
 
 #[test]
 fn the_final_report_says_a_confirmation_run_decides_and_labels_its_own_verdict() {
-    let root =
-        std::env::temp_dir().join(format!("mtld3d-bench-confirm-{}-judge", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = TestDir::new("bench-confirm-judge");
     let first = root.join("ab");
     let confirmation = first.join(CONFIRM_DIR);
     write_run(&first, 1.10);
@@ -395,16 +385,11 @@ fn the_final_report_says_a_confirmation_run_decides_and_labels_its_own_verdict()
     );
     let own_text = fs::read_to_string(&own).unwrap();
     assert!(own_text.contains("bench-compare: PASS"), "{own_text}");
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn a_first_run_with_every_failing_row_accepted_gets_no_confirmation_line() {
-    let root = std::env::temp_dir().join(format!(
-        "mtld3d-bench-confirm-{}-accepted",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&root);
+    let root = TestDir::new("bench-confirm-accepted");
     let first = root.join("ab");
     let confirmation = first.join(CONFIRM_DIR);
     // The first run fails on an exact count alone, which ACCEPT settles.
@@ -447,5 +432,4 @@ fn a_first_run_with_every_failing_row_accepted_gets_no_confirmation_line() {
         text.contains("bench-ab: FAIL: 0 regressed rows confirmed, 0 dropped as unconfirmed; a run failed on an exact count"),
         "{text}"
     );
-    fs::remove_dir_all(root).unwrap();
 }
