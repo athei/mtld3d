@@ -22,7 +22,7 @@ use rustc_hash::FxHashMap;
 
 use super::{
     metal::{self, ALL_ATTRIBUTES, Format, Layout, Source},
-    scene,
+    own_caches, scene,
 };
 
 /// The argument that makes this program the other end of a [`Worker`].
@@ -142,15 +142,7 @@ fn bundle(work: &Path, identifier: &str) -> PathBuf {
 
 /// Where Metal keeps the cache of an identifier.
 pub fn cache_folder(identifier: &str) -> io::Result<PathBuf> {
-    let output = Command::new("getconf")
-        .arg("DARWIN_USER_CACHE_DIR")
-        .output()?;
-    let folder = String::from_utf8_lossy(&output.stdout);
-    let folder = Path::new(folder.trim());
-    if !folder.is_absolute() {
-        return Err(io::Error::other("getconf names no cache directory"));
-    }
-    Ok(folder.join(identifier))
+    Ok(own_caches::root()?.join(identifier))
 }
 
 /// Remove the bundle of an identifier and the cache Metal made for it.

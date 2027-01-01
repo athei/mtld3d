@@ -28,7 +28,7 @@ Most of this document is enforced by `make check`: `cargo fmt --check` on the ni
 | Raw thread spawns (`.spawn(`, `.spawn_scoped(`, `thread::spawn(`, `thread::Builder`) = 0 under `windows/tests/tests/e2e/` | §Every end-to-end test names itself |
 | Every `extern "system" fn` in the device and child-object files opens with `let _api =`, the cursor window procedure excepted | §Every device entry point holds the API lock |
 | `.join()` / `JoinHandle::join` = 0 under `windows/`, unit tests and the end-to-end crate aside | §The PE side waits for its threads, it never joins them |
-| A thread spawn (a `thread::` path to `Builder`, `spawn` or `scope`, those names in a one-line `thread::{...}` import, a bare `Builder::new`, `spawn_scoped`) confined to `unix/unix/src/scheduling.rs` and the five named off-frame sites, unit tests and the test crates aside | §The native crate's threads state their scheduling class |
+| A thread spawn (a `thread::` path to `Builder`, `spawn` or `scope`, those names in a one-line `thread::{...}` import, a bare `Builder::new`, `spawn_scoped`) confined to `unix/unix/src/scheduling.rs` and the six named off-frame sites, unit tests and the test crates aside | §The native crate's threads state their scheduling class |
 | In an `extern "system" fn` under `windows/d3d9/src`, a pointer parameter turned into a reference, read or written through `*p`, `p.read()` or `p.write()`, or made a typed slice = 0, and `InPtr` / `InPtrMut` over a `D3D*`, `Guid` or `LUID` type = 0 | §An application's pointer promises no alignment |
 | Under `windows/d3d9/src` and `windows/d3d8/src`, outside each crate's `platform.rs` and `platform/`: an `unsafe extern` block, `#[link(`, `os::windows`, or a `cfg`, `cfg!` or `cfg_attr` naming `windows`, `unix` or a `target_*` key = 0 | §Win32 stays behind `platform.rs` |
 | Under `unix/unix/src`, outside `metal/macdrv.rs` and `lib.rs`: a `cfg`, `cfg!` or `cfg_attr` naming `native_d3d` = 0 | §The unix crate picks its host in `macdrv.rs` |
@@ -86,10 +86,11 @@ A thread the native crate spawns itself starts through `scheduling::spawn` (`uni
 
 The shader prewarm and its workers run in the native crate but start in `mtld3d-core` (`PrewarmHandle::spawn`, `startup_work::map`), at the default class. The encoder waits for the prewarm once, before its first frames, so it is a startup cost and stays at the default class.
 
-`make audit` fails on a thread spawn in every tracked `.rs` file outside `scheduling.rs` and five sites that start threads off a frame's path at the default class. A spawn is a `thread::` path to `Builder`, `spawn` or `scope`, one of those names in a one-line `thread::{...}` import, a bare `Builder::new`, or `spawn_scoped`. The five sites:
+`make audit` fails on a thread spawn in every tracked `.rs` file outside `scheduling.rs` and six sites that start threads off a frame's path at the default class. A spawn is a `thread::` path to `Builder`, `spawn` or `scope`, one of those names in a one-line `thread::{...}` import, a bare `Builder::new`, or `spawn_scoped`. The six sites:
 
 - The threads of `d3d9`: `platform/win32/log_sink.rs` and `device/mem_watch.rs`, Win32 threads under Wine (the native build starts no address-space watch), and `encoder/calibration.rs`, the source-clock calibration worker of a `perf_tracking` build, a Win32 thread under Wine and a pthread in a native build.
 - The shader prewarm and startup workers of `mtld3d-core` (`shader_prewarm.rs`, `startup_work.rs`), described above.
+- The `air_parity` example of `mtld3d-core` (`examples/air_parity/own_caches.rs`): a thread that waits for the end of the process that started this one. No part of the renderer.
 
 Unit tests (`tests.rs` and `tests/`) and the test crates (`windows/tests`, `unix/e2e`, `unix/conformance`) are left out. A comment line is no finding. An import split over several lines escapes the import pattern: a bare `spawn(..)` or `scope(..)` it brings in is not found, a bare `Builder::new` is. A new site outside the native crate is added to `THREAD_SPAWN_SITES` in `scripts/audit.sh` with its reason in this section.
 
