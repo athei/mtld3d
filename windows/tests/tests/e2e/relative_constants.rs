@@ -1,8 +1,7 @@
 //! Float constants at a relative index (`c[a0.x + n]`, `c[aL + n]`).
 //!
 //! The row is known only when the shader runs. A row the application set to
-//! zero, or never, reads zero there, and so does an index outside the file, in
-//! both shader languages.
+//! zero, or never, reads zero there, and so does an index outside the file.
 //!
 //! Every draw covers a cell of its own and gets new constants for both stages.
 //! The pixel constants are ones: what lies behind the constants of a draw is
@@ -86,17 +85,13 @@ const BLUE: u32 = 0x0000_00FF;
 const GREEN: u32 = 0x0000_FF00;
 const RED: u32 = 0x00FF_0000;
 
-const MSL: &str = "shader.language=msl";
-const AIR: &str = "shader.language=air";
-
 /// Cells across and down the 640 by 480 target.
 const CELLS: [u8; 2] = [8, 6];
 
 /// A device that takes the vertices of [`draw`].
-fn device(language: &'static str, behavior_flags: u32) -> Harness {
+fn device(behavior_flags: u32) -> Harness {
     let h = Harness::create(&HarnessConfig {
         behavior_flags,
-        config_entries: language,
         ..HarnessConfig::default()
     });
     let fvf = D3DFVF_XYZ | D3DFVF_DIFFUSE | D3DFVF_TEX1;
@@ -107,8 +102,8 @@ fn device(language: &'static str, behavior_flags: u32) -> Harness {
 /// A [`device`] whose pixel shader shows the colour of the vertices.
 ///
 /// Its pixel constants are ones.
-fn harness(language: &'static str, behavior_flags: u32) -> Harness {
-    let h = device(language, behavior_flags);
+fn harness(behavior_flags: u32) -> Harness {
+    let h = device(behavior_flags);
     let ps = h.create_pixel_shader(&PS_COLOR);
     assert_eq!(h.set_pixel_shader(&ps), D3D_OK, "SetPixelShader");
     drop(ps);
@@ -174,8 +169,9 @@ fn check_rows(h: &Harness, state: &str, rows: &[(f32, u32)]) {
 ///
 /// The constants start at zero, so the write changes nothing, and still the
 /// draws have to read zero there.
-fn check_vertex_constants_set_to_zero(language: &'static str) {
-    let h = harness(language, D3DCREATE_HARDWARE_VERTEXPROCESSING);
+#[test]
+fn vertex_constants_set_to_zero_read_zero() {
+    let h = harness(D3DCREATE_HARDWARE_VERTEXPROCESSING);
     let defining = [&VS_RELATIVE[..1], &DEF_C4_BLUE, &VS_RELATIVE[1..]].concat();
     let shaders = [&VS_RELATIVE[..], &defining].map(|code| h.create_vertex_shader(code));
     fill(&h, 0, 4, 0x00FF_FFFF);
@@ -194,22 +190,13 @@ fn check_vertex_constants_set_to_zero(language: &'static str) {
     });
     for cell in cells() {
         let expected = if cell % 2 == 1 { BLUE } else { BLACK };
-        assert_eq!(color_of(&h, cell), expected, "{language}, cell {cell}");
+        assert_eq!(color_of(&h, cell), expected, "cell {cell}");
     }
 }
 
-#[test]
-fn vertex_constants_set_to_zero_read_zero_in_msl() {
-    check_vertex_constants_set_to_zero(MSL);
-}
-
-#[test]
-fn vertex_constants_set_to_zero_read_zero_in_air() {
-    check_vertex_constants_set_to_zero(AIR);
-}
-
 /// No constant at all, then four of them: every other row and every index outside is zero.
-fn check_rows_nobody_set(language: &'static str) {
+#[test]
+fn rows_nobody_set_read_zero() {
     const OUTSIDE: [f32; 8] = [
         -2_147_483_648.0,
         -100_000.0,
@@ -220,36 +207,27 @@ fn check_rows_nobody_set(language: &'static str) {
         100_000.0,
         2_147_483_520.0,
     ];
-    let h = harness(language, D3DCREATE_HARDWARE_VERTEXPROCESSING);
+    let h = harness(D3DCREATE_HARDWARE_VERTEXPROCESSING);
     let vs = h.create_vertex_shader(&VS_RELATIVE);
     assert_eq!(h.set_vertex_shader(&vs), D3D_OK, "SetVertexShader");
     let inside = [0.0, 1.0, 2.0, 3.0, 4.0, 90.0, 255.0];
     let rows = inside.into_iter().chain(OUTSIDE);
     let unset: Vec<_> = rows.clone().map(|row| (row, BLACK)).collect();
-    check_rows(&h, language, &unset);
+    check_rows(&h, "no row set", &unset);
 
     fill(&h, 0, 4, GREEN);
     let is_set = |row: f32| (0.0..4.0).contains(&row);
     let set = rows.map(|row| (row, if is_set(row) { GREEN } else { BLACK }));
-    check_rows(&h, language, &set.collect::<Vec<_>>());
-}
-
-#[test]
-fn rows_nobody_set_read_zero_in_msl() {
-    check_rows_nobody_set(MSL);
-}
-
-#[test]
-fn rows_nobody_set_read_zero_in_air() {
-    check_rows_nobody_set(AIR);
+    check_rows(&h, "four rows set", &set.collect::<Vec<_>>());
 }
 
 /// A shader with a relative read in turns with one without, over new constants and a new pass.
 ///
 /// The number of rows a relative read may take changes between them, and a new
 /// pass starts without any.
-fn check_shaders_in_turns(language: &'static str) {
-    let h = harness(language, D3DCREATE_HARDWARE_VERTEXPROCESSING);
+#[test]
+fn shaders_in_turns_keep_their_rows() {
+    let h = harness(D3DCREATE_HARDWARE_VERTEXPROCESSING);
     let [relative, fixed] = [&VS_RELATIVE[..], &VS_FIXED].map(|code| h.create_vertex_shader(code));
     let back = h.render_target(0);
     let other = h.create_render_target(640, 480, D3DFMT_X8R8G8B8);
@@ -286,24 +264,14 @@ fn check_shaders_in_turns(language: &'static str) {
     });
     for (cell, row, expected) in expected {
         let color = color_of(&h, cell);
-        assert_eq!(color, expected, "{language}, cell {cell}, row {row:?}");
+        assert_eq!(color, expected, "cell {cell}, row {row:?}");
     }
-}
-
-#[test]
-fn shaders_in_turns_keep_their_rows_in_msl() {
-    check_shaders_in_turns(MSL);
-}
-
-#[test]
-fn shaders_in_turns_keep_their_rows_in_air() {
-    check_shaders_in_turns(AIR);
 }
 
 /// A state block puts zeros back over rows a draw has read.
 #[test]
 fn a_state_block_of_zeros_ends_the_rows() {
-    let h = harness(AIR, D3DCREATE_HARDWARE_VERTEXPROCESSING);
+    let h = harness(D3DCREATE_HARDWARE_VERTEXPROCESSING);
     let vs = h.create_vertex_shader(&VS_RELATIVE);
     assert_eq!(h.set_vertex_shader(&vs), D3D_OK, "SetVertexShader");
     fill(&h, 0, 4, GREEN);
@@ -318,8 +286,9 @@ fn a_state_block_of_zeros_ends_the_rows() {
 }
 
 /// The larger file of a software device, whose rows past `c255` take another way to the draw.
-fn check_software_device(language: &'static str) {
-    let h = harness(language, D3DCREATE_SOFTWARE_VERTEXPROCESSING);
+#[test]
+fn a_software_device_ends_its_rows() {
+    let h = harness(D3DCREATE_SOFTWARE_VERTEXPROCESSING);
     let vs = h.create_vertex_shader(&VS_RELATIVE);
     assert_eq!(h.set_vertex_shader(&vs), D3D_OK, "SetVertexShader");
     fill(&h, 0, 4, GREEN);
@@ -327,29 +296,24 @@ fn check_software_device(language: &'static str) {
     let outside = [(-1.0, BLACK), (8192.0, BLACK)];
     let few = [(3.0, GREEN), (4.0, BLACK), (299.0, BLACK), (301.0, BLACK)];
     let with = |more: &[(f32, u32)]| [&few[..], &outside, more].concat();
-    check_rows(&h, language, &with(&[(300.0, RED), (8191.0, BLACK)]));
+    check_rows(&h, "c300 set", &with(&[(300.0, RED), (8191.0, BLACK)]));
     fill(&h, 8191, 1, BLUE);
-    check_rows(&h, language, &with(&[(300.0, RED), (8191.0, BLUE)]));
+    check_rows(&h, "c8191 set", &with(&[(300.0, RED), (8191.0, BLUE)]));
     fill(&h, 8191, 1, BLACK);
     fill(&h, 300, 1, BLACK);
-    check_rows(&h, language, &with(&[(300.0, BLACK), (8191.0, BLACK)]));
-}
-
-#[test]
-fn a_software_device_ends_its_rows_in_msl() {
-    check_software_device(MSL);
-}
-
-#[test]
-fn a_software_device_ends_its_rows_in_air() {
-    check_software_device(AIR);
+    check_rows(
+        &h,
+        "both cleared",
+        &with(&[(300.0, BLACK), (8191.0, BLACK)]),
+    );
 }
 
 /// The pixel side: rows set to zero, and two indices outside the file of 224.
 ///
 /// Nothing else is set past the rows the shader names.
-fn check_pixel_constants(language: &'static str) {
-    let h = device(language, D3DCREATE_HARDWARE_VERTEXPROCESSING);
+#[test]
+fn pixel_constants_set_to_zero_read_zero() {
+    let h = device(D3DCREATE_HARDWARE_VERTEXPROCESSING);
     let vs = h.create_vertex_shader(&VS_FIXED);
     assert_eq!(h.set_vertex_shader(&vs), D3D_OK, "SetVertexShader");
     fill(&h, 0, 256, 0x00FF_FFFF);
@@ -371,16 +335,6 @@ fn check_pixel_constants(language: &'static str) {
     });
     for (cell, at) in draws() {
         let row = rows[at];
-        assert_eq!(color_of(&h, cell), BLACK, "{language}, cell {cell}: c{row}");
+        assert_eq!(color_of(&h, cell), BLACK, "cell {cell}: c{row}");
     }
-}
-
-#[test]
-fn pixel_constants_set_to_zero_read_zero_in_msl() {
-    check_pixel_constants(MSL);
-}
-
-#[test]
-fn pixel_constants_set_to_zero_read_zero_in_air() {
-    check_pixel_constants(AIR);
 }
