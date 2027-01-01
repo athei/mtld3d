@@ -183,11 +183,22 @@ fn each_silence_of_a_process_keeps_a_record_of_its_own() {
 }
 
 #[test]
-fn stall_records_are_capped_however_many_one_process_leaves() {
+fn stall_records_are_capped_and_the_newest_has_the_highest_number() {
     let dir = dir("stalls-capped");
-    for _ in 0..KEEP + 3 {
-        keep_stall(&dir, "e2e", 7, "state").expect("kept");
+    let last = KEEP + 3;
+    for number in 1..=last {
+        let text = format!("state {number}");
+        let path = keep_stall(&dir, "e2e", 7, &text).expect("kept");
+        let name = if number == 1 {
+            "e2e-7.stall-log".to_owned()
+        } else {
+            format!("e2e-7-{number}.stall-log")
+        };
+        assert_eq!(path, dir.join(name));
     }
+    let newest = dir.join(format!("e2e-7-{last}.stall-log"));
+    let text = std::fs::read_to_string(newest).expect("the newest record");
+    assert_eq!(text, format!("state {last}"));
     let kept = std::fs::read_dir(&dir)
         .expect("read dir")
         .filter_map(Result::ok)

@@ -1,9 +1,12 @@
 //! The idle gate's streak, deadline, unavailable samples and retained evidence.
 
-use std::{fs, path::PathBuf, process::Command, time::Duration};
+use std::{fs, time::Duration};
 
 use super::{Decision, QuietStreak, wait_with};
-use crate::bench::machine::{Sample, file_name};
+use crate::{
+    bench::machine::{Sample, file_name},
+    test_dir::TestDir,
+};
 
 fn quiet() -> Sample {
     Sample::parse("kernel_task 1.0\nforeign 2.0\n")
@@ -56,23 +59,9 @@ fn a_third_quiet_sample_must_finish_before_the_deadline() {
     }
 }
 
-/// A unique test directory under the primary checkout's ignored evidence directory.
-fn evidence(name: &str) -> PathBuf {
-    let output = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .expect("resolve primary checkout");
-    assert!(output.status.success());
-    let common = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
-    let root = common.parent().expect("git directory has a parent");
-    root.join(".codex/evidence/bench-idle-gate")
-        .join(format!("test-{}-{name}", std::process::id()))
-}
-
 #[test]
 fn every_attempt_is_kept_and_the_machine_file_is_the_final_accepted_sample() {
-    let root = evidence("ready");
+    let root = TestDir::new("bench-idle-ready");
     let mut samples = [
         Some(quiet()),
         Some(busy()),
@@ -98,12 +87,11 @@ fn every_attempt_is_kept_and_the_machine_file_is_the_final_accepted_sample() {
     assert_eq!(Sample::parse(&accepted), quiet());
     let outcome = fs::read_to_string(root.join("idle-host.txt")).unwrap();
     assert!(outcome.contains("status ready\nattempts 6\nwait_ms 3000\n"));
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn timeout_keeps_its_samples_without_creating_a_machine_file_or_verdict() {
-    let root = evidence("timeout");
+    let root = TestDir::new("bench-idle-timeout");
     let mut number = 0;
     let error = wait_with(&root, "e2e", Duration::from_secs(2), || {
         number += 1;
@@ -116,13 +104,11 @@ fn timeout_keeps_its_samples_without_creating_a_machine_file_or_verdict() {
     assert!(!root.join("report.txt").exists());
     let outcome = fs::read_to_string(root.join("idle-e2e.txt")).unwrap();
     assert!(outcome.contains("status timeout\nattempts 4\nwait_ms 2000\n"));
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn evidence_write_failure_prevents_a_ready_verdict() {
-    let root = evidence("write-error");
-    fs::create_dir_all(&root).unwrap();
+    let root = TestDir::new("bench-idle-write-error");
     // A regular file cannot hold the attempts directory.
     let blocker = root.join("not-a-directory");
     fs::write(&blocker, "existing evidence\n").unwrap();
@@ -131,12 +117,11 @@ fn evidence_write_failure_prevents_a_ready_verdict() {
     })
     .unwrap_err();
     assert!(error.contains("idle-host"));
-    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn absent_kernel_measurement_is_explicit_in_idle_evidence() {
-    let root = evidence("kernel-unavailable");
+    let root = TestDir::new("bench-idle-kernel-unavailable");
     let mut number = 0;
     wait_with(&root, "host", Duration::from_secs(10), || {
         number += 1;
@@ -150,5 +135,4 @@ fn absent_kernel_measurement_is_explicit_in_idle_evidence() {
     assert!(attempt.contains("status quiet\nkernel_task unavailable\nforeign 2.0\n"));
     let accepted = fs::read_to_string(root.join(file_name("host"))).unwrap();
     assert_eq!(Sample::parse(&accepted).kernel_task, None);
-    fs::remove_dir_all(root).unwrap();
 }

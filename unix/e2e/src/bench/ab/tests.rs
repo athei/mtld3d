@@ -595,19 +595,7 @@ fn benchmark_children_override_hostile_inherited_environment() {
 #[test]
 #[ignore = "spawned with an inherited environment by the parent regression test"]
 fn benchmark_environment_fixture() {
-    let common = Command::new("git")
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .expect("resolve primary checkout");
-    assert!(common.status.success());
-    let common = PathBuf::from(String::from_utf8(common.stdout).unwrap().trim());
-    let dir = common
-        .parent()
-        .expect("git directory parent")
-        .join(".codex/evidence/benchmark-log-environment/tests")
-        .join(std::process::id().to_string());
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("bench-environment");
     let script = dir.join("logging.sh");
     let (fex_key, fex_value) = FEX_FIXED_L1_TABLE;
     fs::write(
@@ -639,7 +627,6 @@ fn benchmark_environment_fixture() {
             );
         }
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

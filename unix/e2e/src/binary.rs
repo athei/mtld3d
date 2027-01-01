@@ -511,15 +511,31 @@ fn report_silence(dir: &Path, exe: &Path, pid: u32, system_stacks: bool) -> bool
 ///
 /// The file is `<binary>-<pid>.stall-log`. A process that goes on can fall
 /// silent again, and the record of that is `<binary>-<pid>-2.stall-log`, then `-3`.
+/// The number follows the highest one there, since [`prune`] removes the lowest first.
 fn keep_stall(dir: &Path, binary: &str, pid: u32, text: &str) -> Result<PathBuf, String> {
     let first = format!("{binary}-{pid}");
-    let mut stem = first.clone();
-    let mut number = 1;
-    while dir.join(format!("{stem}.{STALL_LOG_EXT}")).exists() {
-        number += 1;
-        stem = format!("{first}-{number}");
-    }
+    let highest = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| stall_number(&entry.ok()?.path(), &first))
+        .max();
+    let stem = highest.map_or_else(
+        || first.clone(),
+        |highest| format!("{first}-{}", highest + 1),
+    );
     keep_named(dir, &stem, STALL_LOG_EXT, text)
+}
+
+/// Which record of the process named `first` the file is, 1 for the one without a number.
+fn stall_number(path: &Path, first: &str) -> Option<u32> {
+    if path.extension()? != STALL_LOG_EXT {
+        return None;
+    }
+    let rest = path.file_stem()?.to_str()?.strip_prefix(first)?;
+    if rest.is_empty() {
+        return Some(1);
+    }
+    rest.strip_prefix('-')?.parse().ok()
 }
 
 /// Write one retained account under the process's name, over an earlier one of its kind.
