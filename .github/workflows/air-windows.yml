@@ -90,6 +90,15 @@ jobs:
             echo "::error::the devices judged $judged draws, fewer than $LEAST"
             exit 1
           fi
+      # The output of every test, those that pass too: what the devices judged,
+      # what they left apart and which shaders they did not draw.
+      - name: Keep the results
+        if: ${{ !cancelled() && steps.draw.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: air-windows-results
+          path: windows/target/nextest/direct3d/results.xml
+          retention-days: 14
       # One line per reason, and the tests whose draws the devices differ in most.
       - name: What was not judged
         if: ${{ !cancelled() && steps.draw.outcome != 'skipped' }}
