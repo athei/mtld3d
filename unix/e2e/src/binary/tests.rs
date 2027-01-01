@@ -7,8 +7,8 @@ use std::{
 
 use super::{
     BinaryLauncher, COMMAND_LINE_UNITS, FATAL_LINES, KEEP, LAYER_LOG_EXT, PROCESS_LOG_EXT,
-    argument_units, binary_name, fitting_prefix, keep_layer_log, keep_process, keep_stderr,
-    layer_tail, stderr_tail, test_arguments,
+    STALL_LOG_EXT, argument_units, binary_name, fitting_prefix, keep_layer_log, keep_process,
+    keep_stall, keep_stderr, layer_tail, stderr_tail, test_arguments,
 };
 use crate::{
     attribute::{
@@ -157,6 +157,48 @@ fn the_kept_files_are_capped_per_kind_and_never_touch_the_layers_logs() {
     assert_eq!(kept(LAYER_LOG_EXT), KEEP);
     assert_eq!(kept(PROCESS_LOG_EXT), KEEP);
     assert_eq!(kept("log"), 1, "a live process's log is not the runner's");
+}
+
+#[test]
+fn each_silence_of_a_process_keeps_a_record_of_its_own() {
+    let dir = dir("stalls");
+    let keep = |pid, text| keep_stall(&dir, "e2e", pid, text).expect("kept");
+    let kept = [
+        keep(7, "first"),
+        keep(7, "second"),
+        keep(8, "other"),
+        keep(7, "third"),
+    ];
+    assert_eq!(
+        kept,
+        [
+            dir.join("e2e-7.stall-log"),
+            dir.join("e2e-7-2.stall-log"),
+            dir.join("e2e-8.stall-log"),
+            dir.join("e2e-7-3.stall-log"),
+        ]
+    );
+    let texts = kept.map(|path| std::fs::read_to_string(path).expect("read"));
+    assert_eq!(texts, ["first", "second", "other", "third"]);
+}
+
+#[test]
+fn stall_records_are_capped_however_many_one_process_leaves() {
+    let dir = dir("stalls-capped");
+    for _ in 0..KEEP + 3 {
+        keep_stall(&dir, "e2e", 7, "state").expect("kept");
+    }
+    let kept = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == STALL_LOG_EXT)
+        })
+        .count();
+    assert_eq!(kept, KEEP);
 }
 
 #[test]
