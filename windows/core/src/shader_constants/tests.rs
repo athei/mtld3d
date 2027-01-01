@@ -1,6 +1,6 @@
 use super::{
-    INLINE_COPY_MAX, copy_row_bytes, copy_window, int_bool_rows, rows_differ, window_in_range,
-    write_float_rows_from, write_window,
+    INLINE_COPY_MAX, PopulatedRows, copy_row_bytes, copy_window, int_bool_rows, rows_differ,
+    window_in_range, write_float_rows_from, write_window,
 };
 
 fn scalar(cur: &[[f32; 4]], new: &[[f32; 4]]) -> bool {
@@ -318,4 +318,83 @@ fn int_bool_rows_refuse_a_start_past_the_file_and_clamp_the_count() {
     assert_eq!(int_bool_rows(16, 0, 16), None);
     assert_eq!(int_bool_rows(16, 1, 16), None);
     assert_eq!(int_bool_rows(u32::MAX, 1, 16), None);
+}
+
+/// A constant file with the rows its writes reached.
+struct File {
+    rows: Vec<[f32; 4]>,
+    populated: PopulatedRows,
+}
+
+impl File {
+    fn new(rows: usize) -> Self {
+        Self {
+            rows: vec![[0.0; 4]; rows],
+            populated: PopulatedRows::new(),
+        }
+    }
+
+    fn write(&mut self, start: u16, count: u16, value: f32) {
+        let at = usize::from(start);
+        self.rows[at..at + usize::from(count)].fill([value; 4]);
+        self.populated.note_write(start, count);
+    }
+
+    fn bound(&mut self, named: u16) -> u16 {
+        self.populated.bound(&self.rows, named)
+    }
+}
+
+#[test]
+fn a_draw_binds_the_rows_up_to_the_last_that_is_not_zero() {
+    let mut file = File::new(256);
+    assert_eq!(file.bound(0), 1, "the first row stays readable");
+    assert_eq!(file.bound(7), 7, "the rows the shader names");
+    file.write(0, 256, 0.0);
+    assert_eq!(file.bound(0), 1, "zeros over zeros");
+    file.write(4, 8, 1.0);
+    assert_eq!(file.bound(0), 12);
+    assert_eq!(
+        file.bound(20),
+        20,
+        "the rows the shader names reach further"
+    );
+    file.write(0, 256, 0.0);
+    assert_eq!(file.bound(0), 1, "a clear");
+    file.write(255, 1, 1.0);
+    assert_eq!(file.bound(0), 256);
+    file.write(10, 1, 1.0);
+    file.write(255, 1, 0.0);
+    assert_eq!(file.bound(0), 11, "the last row cleared");
+    file.write(3, 1, 0.0);
+    assert_eq!(file.bound(0), 11, "a zero below the last");
+    file.write(10, 1, -0.0);
+    assert_eq!(file.bound(0), 11, "a negative zero is a value");
+    file.write(200, 0, 1.0);
+    assert_eq!(file.bound(0), 11, "no row written");
+}
+
+#[test]
+fn the_bound_rows_stay_inside_the_file() {
+    let mut file = File::new(8192);
+    file.write(8191, 1, 1.0);
+    assert_eq!(file.bound(0), 8192);
+    assert_eq!(file.bound(9000), 8192);
+    let mut file = File::new(256);
+    file.populated.note_write(u16::MAX, 2);
+    assert_eq!(file.bound(0), 1, "a write past the file");
+}
+
+/// The rows are looked at when a draw binds them, and not again before the next write to the last.
+#[test]
+fn a_write_below_the_last_row_looks_at_no_row() {
+    let mut file = File::new(256);
+    file.write(0, 100, 1.0);
+    assert!(file.populated.is_stale);
+    assert_eq!(file.bound(0), 100);
+    assert!(!file.populated.is_stale);
+    file.write(0, 99, 0.0);
+    assert!(!file.populated.is_stale);
+    file.write(99, 1, 2.0);
+    assert!(file.populated.is_stale);
 }

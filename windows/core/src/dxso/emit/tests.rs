@@ -731,7 +731,7 @@ fn relative_addressed_const_read_uses_a() {
     ]);
     let msl = emit_pair_for_tests(&bc, &red_constant_ps(), VariantKey::default());
     assert!(
-        msl.contains("r[0] = vs_c[a.x + 5];"),
+        msl.contains("r[0] = mtld3d_const_rel(uint(a.x) + 5u, vs_c, vs_rows);"),
         "relative-addressed const read not emitted correctly:\n{msl}"
     );
     let vs = parse(&bc).expect("VS parse");
@@ -781,22 +781,18 @@ fn relative_addressed_const_read_overlays_def_constants() {
     ]);
     let msl = emit_pair_for_tests(&bc, &red_constant_ps(), VariantKey::default());
     assert!(
-        msl.contains("mtld3d_const_rel(a.x + 0, vs_c)"),
+        msl.contains("mtld3d_const_rel(uint(a.x) + 0u, vs_c, vs_rows)"),
         "rel-addr read with def constants must route through the overlay:\n{msl}"
     );
     assert!(
         msl.contains("case 2: return float4(0.25"),
         "overlay helper must carry the def constant value:\n{msl}"
     );
-    assert!(
-        !msl.contains("r[0] = vs_c[a.x + 0];"),
-        "rel-addr read must NOT bypass the overlay when defs exist:\n{msl}"
-    );
 }
 
 #[test]
 fn ps_relative_const_addressing_emits_a_indexed_buffer() {
-    // `load_src` emits `ps_c[a.<comp> + N]` when a const source carries a
+    // `load_src` reads `ps_c` at `a.<comp> + N` when a const source carries a
     // rel-addr operand, mirroring the VS path, so the PS prologue must
     // declare `a` or the MSL fails to compile. SM2.x PS does not permit
     // relative const addressing, so this construct is synthetic — but SM3
@@ -831,17 +827,17 @@ fn ps_relative_const_addressing_emits_a_indexed_buffer() {
     let ps_msl = emit_ps_programmable(&ps, VariantKey::default()).expect("emit PS");
     assert!(
         ps_msl.contains("int4 a = int4(0);"),
-        "PS prologue must declare `a` so rel-addr `ps_c[a.<comp> + N]` compiles:\n{ps_msl}"
+        "PS prologue must declare `a` so a rel-addr read of `ps_c` compiles:\n{ps_msl}"
     );
     assert!(
-        ps_msl.contains("ps_c[a.x + 5]"),
+        ps_msl.contains("mtld3d_const_rel(uint(a.x) + 5u, ps_c, 224u)"),
         "PS rel-addr emission shape:\n{ps_msl}"
     );
 }
 
 #[test]
 fn ps_rel_addr_emission_has_preceding_a_declaration() {
-    // Whenever `ps_c[a.` appears in emitted PS MSL, the `int4 a`
+    // Whenever a read of `ps_c` at `a.` appears in emitted PS MSL, the `int4 a`
     // declaration must precede it in the same function. Defends against
     // future edits removing the declaration without spotting the rel-addr
     // emit path in `load_src`.
@@ -871,14 +867,14 @@ fn ps_rel_addr_emission_has_preceding_a_declaration() {
     let ps = parse(&bc).expect("PS parse");
     let ps_msl = emit_ps_programmable(&ps, VariantKey::default()).expect("emit PS");
     let rel_pos = ps_msl
-        .find("ps_c[a.")
-        .expect("test bytecode must produce ps_c[a.<...>]");
+        .find("mtld3d_const_rel(uint(a.")
+        .expect("test bytecode must read ps_c at a.<...>");
     let a_decl_pos = ps_msl
         .find("int4 a")
         .expect("`int4 a` declaration missing in PS function");
     assert!(
         a_decl_pos < rel_pos,
-        "`int4 a` must precede ps_c[a.<...>] usage:\n{ps_msl}"
+        "`int4 a` must precede the read of ps_c:\n{ps_msl}"
     );
 }
 
@@ -964,7 +960,7 @@ fn relative_addressed_const_read_inside_a_call_is_detected() {
     );
     let vs_msl = emit_vs_programmable(&vs).expect("emit VS3");
     assert!(
-        vs_msl.contains("r[0] = vs_c[a.x + 5];"),
+        vs_msl.contains("r[0] = mtld3d_const_rel(uint(a.x) + 5u, vs_c, vs_rows);"),
         "the inlined subroutine body must carry the relative read:\n{vs_msl}"
     );
 }
@@ -983,8 +979,8 @@ fn call_only_relative_read_emits_the_def_overlay_helper() {
     //     mov oT0, r0;
     //   ret;
     // }
-    // `load_src` routes every rel-addr read through `mtld3d_const_rel` as soon as
-    // the shader declares any `def` constant, so the helper's own emission gate
+    // `load_src` routes every rel-addr read through `mtld3d_const_rel`, so the
+    // helper's own emission gate
     // must walk the same instructions or the MSL calls a function it never
     // defines.
     let mut bc = vec![
@@ -1031,11 +1027,11 @@ fn call_only_relative_read_emits_the_def_overlay_helper() {
     let vs = parse(&bc).expect("VS3 parse");
     let vs_msl = emit_vs_programmable(&vs).expect("emit VS3");
     assert!(
-        vs_msl.contains("mtld3d_const_rel(a.x + 0, vs_c)"),
+        vs_msl.contains("mtld3d_const_rel(uint(a.x) + 0u, vs_c, vs_rows)"),
         "the inlined rel-addr read must route through the overlay:\n{vs_msl}"
     );
     assert!(
-        vs_msl.contains("inline float4 mtld3d_const_rel(int idx, constant float4 *cb)"),
+        vs_msl.contains("inline float4 mtld3d_const_rel(uint idx, constant float4 *cb, uint rows)"),
         "the overlay helper the inlined body calls must be defined:\n{vs_msl}"
     );
 }
@@ -1076,21 +1072,34 @@ fn vs3_relative_read_with_def(def_reg: u16) -> Vec<u32> {
 }
 
 #[test]
-fn relative_reads_reach_the_software_file_only_in_a_shader_naming_it() {
-    let hardware = parse(&vs3_relative_read_with_def(2)).expect("VS3 parse");
-    let msl = emit_vs_programmable(&hardware).expect("emit VS3");
-    assert!(
-        msl.contains("return cb[clamp(idx, 0, 255)];"),
-        "a shader every device accepts keeps the c255 ceiling:\n{msl}"
+fn a_relative_read_past_the_bound_rows_is_zero() {
+    // A shader that names a register past the hardware file reads the same way.
+    for def_reg in [2, 300] {
+        let vs = parse(&vs3_relative_read_with_def(def_reg)).expect("VS3 parse");
+        let msl = emit_vs_programmable(&vs).expect("emit VS3");
+        let case = format!("case {def_reg}: return float4(");
+        for expected in [
+            case.as_str(),
+            "bool is_bound = idx < rows;",
+            "float4 row = cb[is_bound ? idx : 0u];",
+            "return is_bound ? row : float4(0.0);",
+            "constant uint &vs_rows [[buffer(24)]]",
+        ] {
+            assert!(msl.contains(expected), "no {expected:?} in:\n{msl}");
+        }
+        metal_compile_or_fail(&msl);
+    }
+}
+
+#[test]
+fn a_shader_without_a_relative_read_takes_no_row_count() {
+    let msl = emit_pair_for_tests(
+        &trivial_passthrough_vs(),
+        &red_constant_ps(),
+        VariantKey::default(),
     );
-    let software = parse(&vs3_relative_read_with_def(300)).expect("VS3 parse");
-    assert_eq!(software.max_float_register(), Some(300));
-    let msl = emit_vs_programmable(&software).expect("emit VS3");
-    assert!(
-        msl.contains("return cb[clamp(idx, 0, 8191)];"),
-        "a shader naming c300 reaches the software file's last row:\n{msl}"
-    );
-    metal_compile_or_fail(&msl);
+    assert!(!msl.contains("vs_rows"), "{msl}");
+    assert!(!msl.contains("mtld3d_const_rel"), "{msl}");
 }
 
 #[test]
@@ -3052,7 +3061,7 @@ fn loop_relative_const_addressing_indexes_by_al() {
     let vs = parse(&bc).expect("VS3 parse");
     let vs_msl = emit_vs_programmable(&vs).expect("emit VS3");
     assert!(
-        vs_msl.contains("r[0] = vs_c[aL_0 + 8];"),
+        vs_msl.contains("r[0] = mtld3d_const_rel(uint(aL_0) + 8u, vs_c, vs_rows);"),
         "c[aL + N] must index the constant buffer by the loop counter:\n{vs_msl}"
     );
     assert!(
@@ -3112,7 +3121,7 @@ fn loop_counter_operand_is_not_loaded_before_its_loop() {
     );
     let msl = emit_ps_programmable(&ps, VariantKey::default()).expect("emit PS3");
     assert!(
-        msl.contains("r[0] = ps_c[aL_0 + 2];"),
+        msl.contains("r[0] = mtld3d_const_rel(uint(aL_0) + 2u, ps_c, 224u);"),
         "the loop body still indexes by its counter:\n{msl}"
     );
 }
@@ -3168,7 +3177,7 @@ fn dynamic_int_constant_reads_the_runtime_vs_i_buffer() {
         "the dynamic i0 loop counter must read vs_i[0]:\n{vs_msl}"
     );
     assert!(
-        vs_msl.contains("vs_c[aL_0 + 8]"),
+        vs_msl.contains("mtld3d_const_rel(uint(aL_0) + 8u, vs_c, vs_rows)"),
         "the aL-relative const read must still index vs_c by the loop counter:\n{vs_msl}"
     );
 }

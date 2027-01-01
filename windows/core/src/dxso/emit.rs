@@ -26,10 +26,10 @@ use std::{
 
 use mtld3d_shared::mtl::{
     PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT,
-    VS_BOOL_CONST_SLOT, VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT,
-    VS_POS_FIXUP_SLOT,
+    VS_BOOL_CONST_SLOT, VS_CONST_ROWS_SLOT, VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT,
+    VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
 };
-use mtld3d_types::{MAX_SOFTWARE_VERTEX_SHADER_CONST, MAX_VERTEX_SHADER_CONST};
+use mtld3d_types::MAX_PIXEL_SHADER_CONST;
 
 use super::{
     ir::{
@@ -599,64 +599,43 @@ fn emit_scalar_ops(out: &mut String, prog: &DxsoProgram) {
     }
 }
 
-/// Relative constant addressing (`c[a0.<comp> + N]`) must index the FULL constant space.
+/// Emit the function a relative read of a float constant (`c[a0.<comp> + N]`) calls.
 ///
-/// That includes `def`-declared constants. Those are emitted as scalar `c{n}`
-/// locals (cheap direct reads), so the dynamic index can't reach them through
-/// the uniform buffer alone — slots a shader `def`s but the app never uploads
-/// would read zero. Emit a lookup helper that returns the `def` value for any
-/// matching register index and falls back to the uniform buffer (`cb`)
-/// otherwise. Only emitted when the shader both uses relative addressing and
-/// declares at least one `def` constant; the `load_src` rel-addr path routes
-/// through it under the same condition.
+/// `idx` is the number of the register. A `def` of the shader comes first: it
+/// is a scalar local for the direct reads, which an index cannot reach. Then
+/// comes the buffer, whose first `rows` rows are bound. Every row past them is
+/// zero, and so is a register outside the file, as on Windows: an index below
+/// zero is a large number without a sign. The load itself goes to the first
+/// row then, which is always bound.
 fn emit_const_rel_helper(out: &mut String, prog: &DxsoProgram) {
-    if !prog.uses_relative_const_addressing() || prog.def_constants.is_empty() {
+    if !prog.uses_relative_const_addressing() {
         return;
     }
     w(
         out,
-        "inline float4 mtld3d_const_rel(int idx, constant float4 *cb) {\n",
+        "inline float4 mtld3d_const_rel(uint idx, constant float4 *cb, uint rows) {\n",
     );
-    w(out, "    switch (idx) {\n");
-    for def in &prog.def_constants {
-        let v = def.value;
-        let _ = writeln!(
-            out,
-            "        case {idx}: return float4({x}, {y}, {z}, {w});",
-            idx = def.reg.index,
-            x = fmt_float(v[0]),
-            y = fmt_float(v[1]),
-            z = fmt_float(v[2]),
-            w = fmt_float(v[3])
-        );
+    if !prog.def_constants.is_empty() {
+        w(out, "    switch (idx) {\n");
+        for def in &prog.def_constants {
+            let v = def.value;
+            let _ = writeln!(
+                out,
+                "        case {idx}: return float4({x}, {y}, {z}, {w});",
+                idx = def.reg.index,
+                x = fmt_float(v[0]),
+                y = fmt_float(v[1]),
+                z = fmt_float(v[2]),
+                w = fmt_float(v[3])
+            );
+        }
+        w(out, "        default: break;\n");
+        w(out, "    }\n");
     }
-    w(out, "        default: break;\n");
-    w(out, "    }\n");
-    // Clamp the fallback index into the D3D9 const-register range so a negative
-    // or out-of-range `a0` can never index the uniform buffer out of bounds.
-    let _ = writeln!(
-        out,
-        "    return cb[clamp(idx, 0, {})];",
-        relative_float_register_ceiling(prog)
-    );
+    w(out, "    bool is_bound = idx < rows;\n");
+    w(out, "    float4 row = cb[is_bound ? idx : 0u];\n");
+    w(out, "    return is_bound ? row : float4(0.0);\n");
     w(out, "}\n\n");
-}
-
-/// The last float constant register a relative read of `prog` may reach.
-///
-/// `c255` unless `prog` is a vertex shader naming a register past it. Only a
-/// software or mixed device accepts such a shader, and its file runs to
-/// `c8191`; every shader a hardware device accepts keeps the `c255` ceiling.
-fn relative_float_register_ceiling(prog: &DxsoProgram) -> u32 {
-    let software = prog.shader_type == ShaderType::Vertex
-        && prog
-            .max_float_register()
-            .is_some_and(|max| u32::from(max) >= MAX_VERTEX_SHADER_CONST);
-    if software {
-        MAX_SOFTWARE_VERTEX_SHADER_CONST - 1
-    } else {
-        MAX_VERTEX_SHADER_CONST - 1
-    }
 }
 
 /// Emit MSL for a pixel shader under `variant`.
@@ -880,6 +859,14 @@ fn emit_vs_function(
         let _ = write!(
             out,
             ",\n    constant uint &vs_b [[buffer({VS_BOOL_CONST_SLOT})]]"
+        );
+    }
+    // How many rows of `vs_c` are bound, for a read whose row only the
+    // shader knows.
+    if vs.uses_relative_const_addressing() {
+        let _ = write!(
+            out,
+            ",\n    constant uint &vs_rows [[buffer({VS_CONST_ROWS_SLOT})]]"
         );
     }
     // Vertex texture fetch (`vs_3_0`): every declared sampler becomes a
@@ -1485,7 +1472,7 @@ fn emit_ps_function(
         w(out, "    float v_face = v_face_in ? 1.0 : -1.0;\n");
     }
     // PS rel-addr (`c[a0.x + N]`) flows through the same `load_src` path as
-    // VS, which emits `ps_c[a.<comp> + N]`. Declare `a` so the emitted MSL
+    // VS, which reads `ps_c` at `a.<comp> + N`. Declare `a` so the emitted MSL
     // compiles even though SM2.x PS doesn't write `a0` itself — relevant
     // for SM3 PS, which does support relative const addressing.
     w(out, "    int4 a = int4(0);\n");
@@ -2960,13 +2947,13 @@ fn load_src(src: &SrcOperand, ctx: &EmitContext) -> Result<String, EmitError> {
             )));
         }
         let rel_index = relative_index_expr(rel, ctx)?;
-        let buf = if ctx.is_vertex() { "vs_c" } else { "ps_c" };
-        if ctx.def_consts.is_empty() {
-            format!("{buf}[{rel_index} + {}]", src.reg.index)
+        // Without a sign the sum wraps where it would overflow.
+        let index = format!("uint({rel_index}) + {}u", src.reg.index);
+        if ctx.is_vertex() {
+            format!("mtld3d_const_rel({index}, vs_c, vs_rows)")
         } else {
-            // `def`-declared constants live in scalar locals, invisible to the
-            // uniform buffer; the helper overlays them onto the dynamic index.
-            format!("mtld3d_const_rel({rel_index} + {}, {buf})", src.reg.index)
+            // A draw binds the whole pixel file for such a shader.
+            format!("mtld3d_const_rel({index}, ps_c, {MAX_PIXEL_SHADER_CONST}u)")
         }
     } else {
         register_read_expr(src.reg, ctx)?

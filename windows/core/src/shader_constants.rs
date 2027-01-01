@@ -117,6 +117,61 @@ pub fn store_window<T: Copy>(dst: &mut [T], src: &[T]) {
     copy_window(dst, src);
 }
 
+/// The rows of a float constant file up to the last one that is not zero.
+///
+/// A relative read names its row only when the shader runs. A draw with such a
+/// read binds these rows, and the shader takes every row past them for zero.
+pub struct PopulatedRows {
+    /// Every row from here on is zero.
+    end: u16,
+    /// Whether a write reached the last of these rows, which may be zero since.
+    is_stale: bool,
+}
+
+impl PopulatedRows {
+    /// The rows of a file no write has reached.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            end: 0,
+            is_stale: false,
+        }
+    }
+
+    /// Note a write of `count` rows from `start` on.
+    ///
+    /// It looks at no row. [`Self::bound`] does, once for all writes before it.
+    pub const fn note_write(&mut self, start: u16, count: u16) {
+        let end = start.saturating_add(count);
+        if count != 0 && end >= self.end {
+            self.end = end;
+            self.is_stale = true;
+        }
+    }
+
+    /// How many rows of `file` a draw binds whose shader names the first `named` ones.
+    ///
+    /// At least one, which an index past the rows is sent to, and at most the file.
+    pub fn bound(&mut self, file: &[[f32; 4]], named: u16) -> u16 {
+        let rows = u16::try_from(file.len()).unwrap_or(u16::MAX);
+        if self.is_stale {
+            let written = &file[..usize::from(self.end.min(rows))];
+            // By bits: a negative zero is a value the application set.
+            let is_set = |row: &[f32; 4]| row.map(f32::to_bits) != [0; 4];
+            let last = written.iter().rposition(is_set);
+            self.end = last.map_or(0, |last| u16::try_from(last + 1).unwrap_or(rows));
+            self.is_stale = false;
+        }
+        self.end.max(named).max(1).min(rows)
+    }
+}
+
+impl Default for PopulatedRows {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Copy a payload of whole 16-byte constant rows, through [`copy_window`].
 ///
 /// A length that is not a multiple of 16 takes `copy_from_slice`.

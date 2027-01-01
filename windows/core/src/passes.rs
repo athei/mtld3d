@@ -7422,6 +7422,11 @@ pub struct LastBoundCache {
     /// changes, so the per-draw cost is a length-then-memcmp against
     /// `vs_draw::VS_DRAW_BYTES`.
     vs_draw: Vec<u8>,
+    /// VS constant rows slot: how many rows of the float constants are bound.
+    ///
+    /// Set only for a draw whose vertex shader has a relative read; zero is
+    /// the unset sentinel, since such a draw binds at least one row.
+    vs_const_rows: u32,
     /// VS LOD slot: the per-vertex-sampler explicit-LOD rows.
     ///
     /// Set only for a draw whose vertex shader samples a slot that needs its
@@ -7495,6 +7500,7 @@ impl LastBoundCache {
             triangle_fill_mode: TriangleFillMode::Fill,
             vs_pos_fixup: Vec::new(),
             vs_draw: Vec::new(),
+            vs_const_rows: 0,
             vs_lod: Vec::new(),
             ps_alpha_ref: Vec::new(),
             ps_fog_color: Vec::new(),
@@ -7527,6 +7533,7 @@ impl LastBoundCache {
         self.triangle_fill_mode = TriangleFillMode::Fill;
         self.vs_pos_fixup.clear();
         self.vs_draw.clear();
+        self.vs_const_rows = 0;
         self.vs_lod.clear();
         self.ps_alpha_ref.clear();
         self.ps_fog_color.clear();
@@ -7731,6 +7738,14 @@ impl LastBoundCache {
     #[inline]
     pub fn vs_draw_changed(&mut self, bytes: &[u8]) -> bool {
         update_inline_bytes(&mut self.vs_draw, bytes)
+    }
+
+    /// Record the number of vertex constant rows; true when it differs from the last bound.
+    #[inline]
+    pub const fn vs_const_rows_changed(&mut self, rows: u32) -> bool {
+        let is_changed = self.vs_const_rows != rows;
+        self.vs_const_rows = rows;
+        is_changed
     }
 
     /// Record the vertex LOD table; true when it differs from the last bound.

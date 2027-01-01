@@ -530,10 +530,10 @@ impl DxsoProgram {
     ///
     /// Such shaders — notably `WoW` M2 skinning VSes that index a bone-matrix
     /// palette by per-vertex `BLENDINDICES` — read slots beyond what
-    /// `max_const_reg` can see statically. Draws that bind these shaders must
-    /// upload the full populated constant-buffer prefix (tracked on the d3d9
-    /// side), not a statically-bounded prefix. Subroutine bodies count for the
-    /// same reason they do in `max_const_reg`.
+    /// `max_const_reg` can see statically. A draw with such a vertex shader
+    /// binds every row that can be anything but zero and tells the shader how
+    /// many those are; a pixel shader gets its whole file. Subroutine bodies
+    /// count for the same reason they do in `max_const_reg`.
     #[must_use]
     pub fn uses_relative_const_addressing(&self) -> bool {
         self.all_instructions().any(|inst| {

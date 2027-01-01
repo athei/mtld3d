@@ -49,6 +49,7 @@ use mtld3d_core::{
     scratch::ScratchArena,
     shader_cache::{self, ShaderRecordRef},
     shader_compile_stats::{self, CompileStats},
+    shader_constants::PopulatedRows,
     shader_emit::{ShaderEmitter, ShaderLanguage},
     stretch_rect::StretchRegion,
     texture_versions::{
@@ -194,7 +195,7 @@ const _: () = assert!(
     "the shared pipeline depth no longer matches the encoder's caps"
 );
 
-/// `u16` view of [`CONSTANT_ROWS`] for the populated-rows watermark arithmetic.
+/// `u16` view of [`CONSTANT_ROWS`] for the row counts of a draw.
 ///
 /// Used by the pixel and fixed-function mirrors; the programmable vertex
 /// mirror is sized per device. Defined as a `u16` literal and
@@ -1277,13 +1278,10 @@ pub struct FrameEncoder {
     /// frames just like the API mirror.
     vs_constants_mirror: Box<[[f32; 4]]>,
     ps_constants_mirror: Box<[[f32; 4]; CONSTANT_ROWS]>,
-    /// High-watermark of populated rows in each mirror.
+    /// The rows of the VS mirror that can be anything but zero.
     ///
-    /// Mirrors `ShaderBindings::{vs,ps}_constants_populated_rows`. Used
-    /// when a shader binds with `uses_rel_const` to bind the full
-    /// populated prefix.
-    vs_constants_populated_rows: u16,
-    ps_constants_populated_rows: u16,
+    /// A draw whose shader reads a constant at a relative index binds them.
+    vs_populated_rows: PopulatedRows,
     /// Per-pass cache for the programmable VS const slice.
     ///
     /// Bumped into the current frame's `ScratchArena`. `emit_draw` reuses
@@ -1828,8 +1826,7 @@ impl FrameEncoder {
             vs_constants_mirror: vec![[0.0; 4]; usize::from(context.vertex_float_rows)]
                 .into_boxed_slice(),
             ps_constants_mirror: Box::new([[0.0; 4]; CONSTANT_ROWS]),
-            vs_constants_populated_rows: 0,
-            ps_constants_populated_rows: 0,
+            vs_populated_rows: PopulatedRows::new(),
             vs_const_scratch_cache: None,
             ps_const_scratch_cache: None,
             ff_vs_constants_mirror: Box::new([[0.0; 4]; CONSTANT_ROWS]),
@@ -5390,9 +5387,8 @@ impl FrameEncoder {
     ///
     /// Reads `rows × 16` bytes from `data` (a scratch-allocated slice from
     /// the previous-frame arena's API-thread tail), copies them into
-    /// `vs_constants_mirror[start_row..]`, advances the populated-rows
-    /// watermark, and invalidates the per-pass scratch cache so the next
-    /// dirty draw re-bumps.
+    /// `vs_constants_mirror[start_row..]`, notes the rows as populated, and
+    /// invalidates the per-pass scratch cache so the next dirty draw re-bumps.
     fn apply_vs_const_range(&mut self, start_row: u16, rows: u16, data: ScratchSlice) {
         apply_const_range_into(
             self.vs_constants_mirror.as_mut(),
@@ -5401,10 +5397,7 @@ impl FrameEncoder {
             data,
             "vs_const_range",
         );
-        let watermark = start_row.saturating_add(rows).min(self.vs_constant_rows());
-        if watermark > self.vs_constants_populated_rows {
-            self.vs_constants_populated_rows = watermark;
-        }
+        self.vs_populated_rows.note_write(start_row, rows);
         self.vs_const_scratch_cache = None;
     }
 
@@ -5416,17 +5409,7 @@ impl FrameEncoder {
             data,
             "ps_const_range",
         );
-        let watermark = start_row.saturating_add(rows).min(CONSTANT_ROWS_U16);
-        if watermark > self.ps_constants_populated_rows {
-            self.ps_constants_populated_rows = watermark;
-        }
         self.ps_const_scratch_cache = None;
-    }
-
-    /// Rows of the device's vertex float constant file, which the VS mirror holds.
-    fn vs_constant_rows(&self) -> u16 {
-        u16::try_from(self.vs_constants_mirror.len())
-            .expect("creation bounds the file at 8192 rows")
     }
 
     /// Snapshot `rows` rows from the VS constant mirror into the per-frame scratch arena.
@@ -5532,22 +5515,13 @@ impl FrameEncoder {
         slice
     }
 
-    /// Populated-row high-watermark of the encoder-side VS mirror.
+    /// The rows to bind for a vertex shader that reads a constant at a relative index.
     ///
-    /// The maximum `start_row + rows` seen across every
-    /// `EncoderOpcode::SetVsConstRange` applied. `emit_draw` uses this for shaders
-    /// that bind constants via relative addressing (`c[a0.x + N]`), where
-    /// the static-analysis bound from `max_const_used` would truncate.
-    pub const fn vs_constants_populated_rows(&self) -> u16 {
-        self.vs_constants_populated_rows
-    }
-
-    /// Populated-row high-watermark of the encoder-side PS mirror.
-    ///
-    /// The pixel-side twin of [`Self::vs_constants_populated_rows`], for
-    /// `ps_3_0` shaders that read `c[aL + N]` inside a `loop`.
-    pub const fn ps_constants_populated_rows(&self) -> u16 {
-        self.ps_constants_populated_rows
+    /// `named` is `max_const_used`, which is blind to such a read. Every row
+    /// past the result is zero.
+    pub fn vs_rows_for_relative_reads(&mut self, named: u16) -> u16 {
+        self.vs_populated_rows
+            .bound(&self.vs_constants_mirror, named)
     }
 
     /// Change the native triangle fill state without adding a pipeline variant.

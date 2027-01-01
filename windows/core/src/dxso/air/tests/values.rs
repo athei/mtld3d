@@ -893,9 +893,9 @@ fn comparisons_hold_for_their_outcomes() {
             truth(b, &results)
         })
         .collect();
-    for compare in [IntCompare::Equal, IntCompare::NotEqual] {
-        let results =
-            [(o.i, o.j), (o.i, o.i)].map(|(first, second)| b.icmp(compare, first, second));
+    for compare in [IntCompare::Equal, IntCompare::NotEqual, IntCompare::Below] {
+        let results = [(o.i, o.j), (o.j, o.i), (o.i, o.i)]
+            .map(|(first, second)| b.icmp(compare, first, second));
         values.push(truth(b, &results));
     }
     return_values(b, &values);
@@ -903,7 +903,8 @@ fn comparisons_hold_for_their_outcomes() {
     let pixels = shade(&pixel, 1, operand_buffers());
     let expected = compares.map(|(_, outcomes)| f32::from(outcomes));
     assert_eq!(pixels[0][..10], expected);
-    assert_eq!(pixels[0][10..12], [2.0, 1.0]);
+    // The first number is negative, which without a sign is above the second.
+    assert_eq!(pixels[0][10..13], [4.0, 3.0, 2.0]);
 }
 
 #[test]
@@ -1042,6 +1043,11 @@ fn shade_vertex(vertex: &[u8], first: usize) -> [f32; MAX_RESULTS] {
     }];
     buffers.extend([(30, 8), (28, 5), (27, 48), (25, 4)].map(|(slot, len)| numbered(slot, len)));
     buffers.extend(whole_numbers(29, 26));
+    buffers.push(Bound {
+        slot: 24,
+        bytes: 42_u32.to_le_bytes().to_vec(),
+        offset: 0,
+    });
     let call = Draw {
         size: 1,
         vertex: buffers,
@@ -1061,13 +1067,14 @@ fn a_vertex_stage_reads_its_attributes_and_buffers() {
     let attributes: Vec<_> = (0..16)
         .map(|location| b.argument(Argument::Attribute(location)))
         .collect();
-    let [rows, fixup, draw, ints, bits, lods] = [
+    let [rows, fixup, draw, ints, bits, lods, count] = [
         Buffer::VsFloat,
         Buffer::PosFixup,
         Buffer::VsDraw,
         Buffer::VsInt,
         Buffer::VsBool,
         Buffer::VsLod,
+        Buffer::VsRows,
     ]
     .map(|buffer| b.argument(Argument::Buffer(buffer)));
     let [zero, one, two] = [0, 1, 2].map(|row| b.i64(row));
@@ -1094,7 +1101,8 @@ fn a_vertex_stage_reads_its_attributes_and_buffers() {
     values.push(last_lane(b, address, 0));
     values.push(b.extract(attributes[3], 1));
     values.push(b.extract(attributes[15], 3));
-    values.push(b.f32(0.5));
+    let count = b.load(count);
+    values.push(int(b, count));
 
     b.output(Output::Position, attributes[0]);
     for (at, semantic) in fixed_varyings().enumerate() {
@@ -1107,7 +1115,7 @@ fn a_vertex_stage_reads_its_attributes_and_buffers() {
     let vertex = emitter.finish().expect("vertex module").bytes().to_vec();
     let results = shade_vertex(&vertex, 0);
     let expected = [
-        3005.0, 2804.0, 2703.0, 2707.0, 2719.0, 2731.0, 33.0, 41.0, 2502.0, 13.0, 63.0, 0.5, 4.0,
+        3005.0, 2804.0, 2703.0, 2707.0, 2719.0, 2731.0, 33.0, 41.0, 2502.0, 13.0, 63.0, 42.0, 4.0,
         5.0, 6.0, 7.0,
     ];
     let are_close = results.iter().zip(expected).all(|(&a, b)| is_close(a, b));

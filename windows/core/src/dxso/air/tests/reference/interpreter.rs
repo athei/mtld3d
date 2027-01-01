@@ -31,9 +31,6 @@ use crate::dxso::{
 
 mod stages;
 
-/// Constants of a hardware vertex shader, and of one with a register past them.
-const FILES: [i32; 2] = [256, 8192];
-
 /// The pixels of a quad, one bit each: right is bit 0, down is bit 1.
 type Mask = u8;
 
@@ -42,8 +39,10 @@ pub type Registers = BTreeMap<(RegKind, u16), Row>;
 
 /// What a shader reads besides its registers.
 pub struct Constants<'a> {
-    /// The rows of the constant buffer, also outside the file.
+    /// The rows of the constant buffer.
     pub float: &'a dyn Fn(i32) -> Row,
+    /// How many of them the shader has; every other one is zero.
+    pub rows: u32,
     pub int: [[i32; 4]; 16],
     /// Bit `n` is `bn`.
     pub bool: u32,
@@ -151,8 +150,6 @@ pub struct Shader<'a> {
     float: BTreeMap<i32, Row>,
     int: BTreeMap<u16, [i32; 4]>,
     bool: BTreeMap<u16, bool>,
-    /// The rows of the constant file.
-    file: i32,
     kind: ShaderType,
 }
 
@@ -207,9 +204,6 @@ fn whole(instructions: &[Instruction]) -> Vec<Statement<'_>> {
 impl<'a> Shader<'a> {
     pub fn new(program: &'a DxsoProgram) -> Self {
         let last = |index: u16| i32::from(index);
-        let is_large = program
-            .max_float_register()
-            .is_some_and(|index| last(index) >= FILES[0]);
         let subroutines = program.subroutines.iter();
         let float = program.def_constants.iter();
         let int = program.def_int_constants.iter();
@@ -231,7 +225,6 @@ impl<'a> Shader<'a> {
             bool: bool
                 .map(|definition| (definition.reg.index, definition.value))
                 .collect(),
-            file: FILES[usize::from(is_large)],
             kind: program.shader_type,
         }
     }
@@ -489,21 +482,17 @@ impl<'a> Machine<'a> {
 
     /// A row of the constant file under the definitions of the shader.
     ///
-    /// D3D9 leaves an index outside the file open. A shader without
-    /// definitions reads on in the buffer. With them the project keeps the
-    /// index inside the file, where it reads the buffer, not a definition.
+    /// D3D9 leaves an index outside the file open. The devices give zero there,
+    /// and so does the project.
     fn float(&self, index: i32) -> Row {
         if let Some(defined) = self.shader.float.get(&index) {
             return *defined;
         }
-        let is_open = self.rules.options.contains(Options::EXCEPTIONS);
-        if is_open && !(0..self.shader.file).contains(&index) {
-            // See `constant-outside-the-file`.
-            return [Number::UNKNOWN; 4];
+        if u32::try_from(index).is_ok_and(|index| index < self.constants.rows) {
+            (self.constants.float)(index)
+        } else {
+            ZERO_ROW
         }
-        let is_limited = !self.shader.float.is_empty();
-        let limited = index.clamp(0, self.shader.file - 1);
-        (self.constants.float)(if is_limited { limited } else { index })
     }
 
     /// The innermost loop's counter; zero outside a loop, where D3D9 forbids to read it.
@@ -532,7 +521,9 @@ impl<'a> Machine<'a> {
         let mut at = Some(i32::from(number) + offset);
         if let Some(relative) = operand.rel_addr {
             let distance = self.distance(thread, relative);
-            at = at.zip(distance).map(|(at, distance)| at + distance);
+            at = at
+                .zip(distance)
+                .map(|(at, distance)| at.wrapping_add(distance));
         }
         let Some(at) = at else {
             return [Number::UNKNOWN; 4];

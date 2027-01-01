@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use mtld3d_types::MAX_VERTEX_SHADER_CONST;
+
 use super::image::{CLEAR, Image, VERTEX_BYTES, attribute_floats};
 use crate::{
     dxso::{
@@ -318,6 +320,10 @@ impl Random {
 pub struct Inputs {
     /// The float constants, from [`LEAD`] rows below the first.
     constants: Vec<[f32; 4]>,
+    /// How many of them a vertex shader has, those of a hardware device or more.
+    ///
+    /// A relative index past them finds zero.
+    pub rows: u32,
     pub ints: [[i32; 4]; SLOTS],
     pub bools: u32,
     /// What the alpha test compares with, a value of eight bits as in D3D9.
@@ -359,6 +365,7 @@ impl Inputs {
         let constants = (0..LEAD + ROWS).map(|_| row()).collect();
         Self {
             constants,
+            rows: MAX_VERTEX_SHADER_CONST,
             ints: std::array::from_fn(|_| {
                 std::array::from_fn(|_| i32::from(random.next() % 16) - 8)
             }),

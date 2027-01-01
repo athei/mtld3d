@@ -72,9 +72,9 @@ impl Direct3DVertexShader9 {
 
     /// `true` when the shader reads constants via relative addressing (`c[a0.x + N]`).
     ///
-    /// Those draws upload the full populated constant prefix instead of just
-    /// `max_const_used + 1` rows — the static bound from `max_const_reg` is
-    /// blind to a0-indexed reads into the bone palette that
+    /// Those draws bind every row that can be anything but zero instead of
+    /// just `max_const_used + 1` rows: the static bound from `max_const_reg`
+    /// is blind to a0-indexed reads into the bone palette that
     /// `SetVertexShaderConstantF` populates.
     pub fn uses_rel_const(&self) -> bool {
         self.inner().flags.contains(VsConstUsage::USES_REL_CONST)
@@ -113,8 +113,8 @@ bitflags::bitflags! {
     pub struct VsConstUsage: u8 {
         /// Reads constants via relative addressing (`c[a0.x + N]`).
         ///
-        /// Such draws upload the full populated constant prefix instead of
-        /// just `max_const_used + 1` rows.
+        /// Such draws bind every row that can be anything but zero instead
+        /// of just `max_const_used + 1` rows.
         const USES_REL_CONST = 1 << 0;
         /// Reads a *dynamic* integer constant.
         ///

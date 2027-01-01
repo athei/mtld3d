@@ -5,7 +5,8 @@ use std::{collections::BTreeMap, fmt::Write, sync::LazyLock};
 use mtld3d_shared::mtl::{
     PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_BUMP_ENV_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT,
     PS_FOG_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_BOOL_CONST_SLOT,
-    VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
+    VS_CONST_ROWS_SLOT, VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT,
+    VS_POS_FIXUP_SLOT,
 };
 pub use samples::{Pixel, draw_centroids, draw_primaries};
 
@@ -177,6 +178,14 @@ impl Inputs {
         }
     }
 
+    fn rows(&self, slot: u32) -> Bound {
+        Bound {
+            slot: at(slot),
+            bytes: self.rows.to_le_bytes().to_vec(),
+            offset: 0,
+        }
+    }
+
     pub fn pixel_buffers(&self) -> Vec<Bound> {
         vec![
             self.constants(PS_FLOAT_CONST_SLOT),
@@ -204,6 +213,7 @@ impl Inputs {
             self.constants(VS_FLOAT_CONST_SLOT),
             self.ints(VS_INT_CONST_SLOT),
             self.bools(VS_BOOL_CONST_SLOT),
+            self.rows(VS_CONST_ROWS_SLOT),
             floats(VS_LOD_SLOT, self.vertex_lod.as_flattened()),
             floats(VS_POS_FIXUP_SLOT, &self.fixup),
             floats(VS_DRAW_SLOT, &draw),

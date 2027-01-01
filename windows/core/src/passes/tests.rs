@@ -1239,6 +1239,7 @@ fn last_bound_reset_clears_everything() {
     c.depth_stencil_changed(0xDDDD);
     c.cull_mode_changed(CullMode::Back);
     c.vs_draw_changed(&[1, 2, 3, 4]);
+    c.vs_const_rows_changed(94);
     c.ps_draw_changed(&[5, 6, 7, 8]);
     c.ps_alpha_ref_changed(&[9, 10, 11, 12]);
     c.ps_fog_color_changed(&[13, 14, 15, 16]);
@@ -1252,6 +1253,7 @@ fn last_bound_reset_clears_everything() {
     assert!(c.depth_stencil_changed(0xDDDD));
     assert!(c.cull_mode_changed(CullMode::Back));
     assert!(c.vs_draw_changed(&[1, 2, 3, 4]));
+    assert!(c.vs_const_rows_changed(94));
     assert!(c.ps_draw_changed(&[5, 6, 7, 8]));
     assert!(c.ps_alpha_ref_changed(&[9, 10, 11, 12]));
     assert!(c.ps_fog_color_changed(&[13, 14, 15, 16]));
@@ -1261,6 +1263,15 @@ fn last_bound_reset_clears_everything() {
     );
     assert!(c.scissor_rect_changed((1, 2, 3, 4)));
     assert!(c.blend_color_changed(0xFF11_2233));
+}
+
+#[test]
+fn last_bound_constant_rows_dedup() {
+    let mut c = LastBoundCache::new();
+    assert!(c.vs_const_rows_changed(1));
+    assert!(!c.vs_const_rows_changed(1));
+    assert!(c.vs_const_rows_changed(256));
+    assert!(c.vs_const_rows_changed(1));
 }
 
 #[test]

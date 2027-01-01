@@ -131,8 +131,8 @@ bitflags::bitflags! {
         const AUTOMATIC_FOG = 1 << 3;
         /// Reads a float constant through relative addressing (`c[aL + N]`).
         ///
-        /// The row is known only at draw time, so such draws bind every
-        /// populated row instead of the statically named prefix.
+        /// The row is known only when the shader runs, so such draws bind
+        /// the whole file instead of the statically named prefix.
         const USES_REL_CONST = 1 << 4;
         /// A `ps_3_0` input semantic links to a vertex output by name.
         ///

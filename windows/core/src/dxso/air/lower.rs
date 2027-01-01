@@ -156,8 +156,6 @@ struct Usage {
     writes: u32,
     /// The colour outputs written, one bit each.
     colors: u8,
-    /// The highest float constant named.
-    highest_constant: u16,
     /// Whether an instruction opens a block or calls a subroutine.
     has_flow: bool,
     /// The loops whose number of rounds the draw gives.
@@ -174,15 +172,11 @@ impl Usage {
             reads: 0,
             writes: 0,
             colors: 0,
-            highest_constant: 0,
             has_flow: false,
             counted_loops: 0,
             defined_loops: 0,
             candidates: Candidates::default(),
         };
-        for def in &program.def_constants {
-            usage.highest_constant = usage.highest_constant.max(def.reg.index);
-        }
         // A call may be inside a block, so every subroutine counts as inside.
         let mut depth = 0_i32;
         let main = program.instructions.iter().map(|inst| (0, inst));
@@ -217,19 +211,9 @@ impl Usage {
                     usage.colors |= 1_u8.checked_shl(dst.reg.index.into()).unwrap_or(0);
                 }
             }
-            for (at, src) in inst.srcs.iter().enumerate() {
+            for src in &inst.srcs {
                 let index = src.reg.index;
                 let is_defined = match src.reg.kind {
-                    RegKind::Const => {
-                        let last = index
-                            + if at == 1 {
-                                matrix_rows(inst.opcode) - 1
-                            } else {
-                                0
-                            };
-                        usage.highest_constant = usage.highest_constant.max(last);
-                        false
-                    }
                     RegKind::ConstInt => {
                         let mut defs = program.def_int_constants.iter();
                         defs.any(|def| def.reg.index == index)
@@ -405,7 +389,7 @@ impl<'a> Lowering<'a> {
                 _ => return Err(NOT_RELATIVE),
             };
             if reg.kind == RegKind::Const {
-                return Ok(self.constants.relative(self.builder, offset, reg.index));
+                return self.constants.relative(self.builder, offset, reg.index);
             }
             let base = self.builder.i32(reg.index.into());
             return Ok(Source::RelativeInput(

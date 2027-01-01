@@ -1,6 +1,6 @@
 //! The constant files: rows of buffers, with the rows the shader defines on top.
 
-use mtld3d_types::{MAX_SOFTWARE_VERTEX_SHADER_CONST, MAX_VERTEX_SHADER_CONST};
+use mtld3d_types::MAX_PIXEL_SHADER_CONST;
 
 use super::{
     super::{
@@ -8,7 +8,7 @@ use super::{
         AirError, FunctionBuilder, IntCompare, Intrinsic, Value,
         parts::load_row,
     },
-    FILE, Source, Usage,
+    FILE, Source,
 };
 
 /// Registers whose definition a table finds; a search finds the others.
@@ -19,6 +19,8 @@ pub struct Buffers {
     pub float: Value,
     pub int: Option<Value>,
     pub bool: Option<Value>,
+    /// How many rows of the float buffer of a vertex shader are bound.
+    pub rows: Option<Value>,
 }
 
 /// The constant files of one shader.
@@ -27,8 +29,10 @@ pub struct Constants<'a> {
     buffers: Buffers,
     /// Per register, the position of its last definition, counted from one.
     definitions: [u32; INDEXED],
-    /// The last register a relative read reaches in the buffer.
-    last_row: u32,
+    /// How many rows of the float buffer are bound, an `i32`; the rows past them are zero.
+    ///
+    /// `None` in a vertex shader without a relative read.
+    rows: Option<Value>,
     /// Whether every constant counts as -1 to 1, as in a pixel shader of model 1.
     is_clamped: bool,
 }
@@ -37,32 +41,30 @@ pub struct Constants<'a> {
 pub struct Overlay {
     /// The register number, an `i32`.
     index: Value,
-    /// The row of the buffer.
+    /// Whether the register is one of the rows bound.
+    is_bound: Value,
+    /// The row of the buffer, or its first one.
     row: Value,
 }
 
 impl<'a> Constants<'a> {
-    pub fn new(program: &'a DxsoProgram, usage: &Usage, buffers: Buffers) -> Self {
+    pub fn new(builder: &mut FunctionBuilder, program: &'a DxsoProgram, buffers: Buffers) -> Self {
         let mut definitions = [0; INDEXED];
         for (position, def) in (1..).zip(&program.def_constants) {
             if let Some(entry) = definitions.get_mut(usize::from(def.reg.index)) {
                 *entry = position;
             }
         }
-        // Only a software device takes a vertex shader that names a register
-        // past the hardware file, and its file is larger.
-        let is_software = program.shader_type == ShaderType::Vertex
-            && u32::from(usage.highest_constant) >= MAX_VERTEX_SHADER_CONST;
-        let rows = if is_software {
-            MAX_SOFTWARE_VERTEX_SHADER_CONST
-        } else {
-            MAX_VERTEX_SHADER_CONST
+        let rows = match program.shader_type {
+            ShaderType::Vertex => buffers.rows.map(|rows| builder.load(rows)),
+            // A draw binds the whole file for a pixel shader with such a read.
+            ShaderType::Pixel => Some(builder.i32(MAX_PIXEL_SHADER_CONST.cast_signed())),
         };
         Self {
             program,
             buffers,
             definitions,
-            last_row: rows - 1,
+            rows,
             is_clamped: program.shader_type == ShaderType::Pixel && program.major < 2,
         }
     }
@@ -96,35 +98,39 @@ impl<'a> Constants<'a> {
 
     /// The float register `offset` past register `base`.
     ///
-    /// An index outside the file stays inside the buffer in a shader that
-    /// defines constants. Without definitions the MSL emitter reads the buffer
-    /// at any index, and so does this.
-    pub fn relative(&self, builder: &mut FunctionBuilder, offset: Value, base: u16) -> Source {
-        let (index, address) = self.address(builder, offset, base);
-        let row = builder.load(address);
-        Source::Relative(Overlay { index, row })
-    }
-
-    /// The number of the float register `offset` past `base`, and the address of its row.
+    /// A row past the ones bound is zero, and so is a register outside the
+    /// file, as on Windows: without a sign an index below zero is above every
+    /// row. The load goes to the first row then, which is always bound.
     ///
     /// The shader computes the offset, so the sum can be past the largest `i32`.
-    fn address(&self, builder: &mut FunctionBuilder, offset: Value, base: u16) -> (Value, Value) {
+    pub fn relative(
+        &self,
+        builder: &mut FunctionBuilder,
+        offset: Value,
+        base: u16,
+    ) -> Result<Source, AirError> {
+        let rows = self.rows.ok_or(AirError::Unsupported(
+            "a relative constant without the number of rows",
+        ))?;
         let base = builder.i32(base.into());
         let index = builder.add_wrapping(offset, base);
-        let row = if self.program.def_constants.is_empty() {
-            index
-        } else {
-            let first = builder.i32(0);
-            let last = builder.i32(self.last_row.cast_signed());
-            builder.call(Intrinsic::ClampInt, &[index, first, last])
-        };
+        let is_bound = builder.icmp(IntCompare::Below, index, rows);
+        let first = builder.i32(0);
+        let row = builder.select(is_bound, index, first);
         let row = builder.sign_extend(row);
-        (index, builder.element(self.buffers.float, &[row]))
+        let address = builder.element(self.buffers.float, &[row]);
+        Ok(Source::Relative(Overlay {
+            index,
+            is_bound,
+            row: builder.load(address),
+        }))
     }
 
     /// Lane `lane` of a relative read: the definition of the register, or the buffer.
     pub fn lane(&self, builder: &mut FunctionBuilder, overlay: &Overlay, lane: u8) -> Value {
-        let mut value = builder.extract(overlay.row, lane);
+        let value = builder.extract(overlay.row, lane);
+        let zero = builder.f32(0.0);
+        let mut value = builder.select(overlay.is_bound, value, zero);
         for def in &self.program.def_constants {
             let register = builder.i32(def.reg.index.into());
             let is_defined = builder.icmp(IntCompare::Equal, overlay.index, register);

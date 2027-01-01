@@ -8,7 +8,8 @@
 use mtld3d_shared::mtl::{
     PS_ALPHA_REF_SLOT, PS_BOOL_CONST_SLOT, PS_BUMP_ENV_SLOT, PS_DRAW_SLOT, PS_FLOAT_CONST_SLOT,
     PS_FOG_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT, PS_SUBTEXEL_SLOT, VS_BOOL_CONST_SLOT,
-    VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
+    VS_CONST_ROWS_SLOT, VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT,
+    VS_POS_FIXUP_SLOT,
 };
 
 use super::{
@@ -20,7 +21,7 @@ use super::{
 };
 
 /// Buffers an entry function can take.
-const BUFFER_COUNT: usize = 15;
+const BUFFER_COUNT: usize = 16;
 
 /// The shader stage a module is for.
 #[derive(Debug, PartialEq, Eq)]
@@ -44,6 +45,8 @@ pub enum Buffer {
     VsInt,
     /// The vertex boolean constants, one bit each.
     VsBool,
+    /// How many rows of the vertex constant file are bound, at least one.
+    VsRows,
     /// Minimum and bias of the level of detail per vertex sampler.
     VsLod,
     /// `float4` rows of the pixel constant file.
@@ -332,6 +335,7 @@ static BUFFERS: [BufferInfo; BUFFER_COUNT] = [
     ),
     BufferInfo::pointer(Ty::V4I32Ptr, VS_INT_CONST_SLOT, 16, Text::Int4),
     BufferInfo::scalar(Ty::I32Ptr, VS_BOOL_CONST_SLOT, Text::Uint),
+    BufferInfo::scalar(Ty::I32Ptr, VS_CONST_ROWS_SLOT, Text::Uint),
     BufferInfo::pointer(Ty::V2F32Ptr, VS_LOD_SLOT, 8, Text::Float2),
     BufferInfo::pointer(Ty::V4F32Ptr, PS_FLOAT_CONST_SLOT, 16, Text::Float4),
     BufferInfo::scalar(Ty::F32Ptr, PS_ALPHA_REF_SLOT, Text::Float),

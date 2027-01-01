@@ -2453,12 +2453,12 @@ const VS_REL_AND_STATIC_CONST: [u32; 35] = [
 
 /// A relative-read vertex shader binds every row it names, not only the rows written.
 ///
-/// Only `c0` is ever written (the index 0 and the colour green), so the
-/// written-row watermark is one row while the shader also names `c1`. An
+/// Only `c0` is ever written (the index 0 and the colour green), so the last
+/// row that is not zero is the first one while the shader also names `c1`. An
 /// unwritten row holds zero, so the draw is green; a bind one row long
-/// leaves `c1` reading past the end of what was bound.
+/// leaves `c1`, which has no check of its index, reading past its end.
 #[test]
-fn relative_vertex_shader_binds_the_static_rows_past_the_watermark() {
+fn relative_vertex_shader_binds_the_static_rows_past_the_last_one_set() {
     let h = Harness::new();
     let vs = h.create_vertex_shader(&VS_REL_AND_STATIC_CONST);
     let ps = h.create_pixel_shader(&PS_COLOR_PASSTHROUGH);

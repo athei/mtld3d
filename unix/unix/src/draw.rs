@@ -40,12 +40,22 @@ use mtld3d_shared::{
     Command, MetalHandle, NullTextureKind, VertexAttrDesc,
     mtl::{
         IndexType, PS_BOOL_CONST_SLOT, PS_DRAW_SLOT, PS_INT_CONST_SLOT, PS_LOD_BIAS_SLOT,
-        PS_SUBTEXEL_SLOT, PrimitiveType, SET_BYTES_MAX, VS_BOOL_CONST_SLOT, VS_DRAW_SLOT,
-        VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT, VertexStepFunction,
+        PS_SUBTEXEL_SLOT, PrimitiveType, SET_BYTES_MAX, VS_BOOL_CONST_SLOT, VS_CONST_ROWS_SLOT,
+        VS_DRAW_SLOT, VS_FLOAT_CONST_SLOT, VS_INT_CONST_SLOT, VS_LOD_SLOT, VS_POS_FIXUP_SLOT,
+        VertexStepFunction,
     },
     mtl_handle::MTLFunctionKind,
 };
-use mtld3d_types::{D3DCMP_ALWAYS, D3DCMP_NEVER, D3DMATRIX, render_state_defaults};
+use mtld3d_types::{
+    D3DCMP_ALWAYS, D3DCMP_NEVER, D3DMATRIX, MAX_PIXEL_SHADER_CONST, render_state_defaults,
+};
+
+/// Bytes of one float constant row.
+const CONSTANT_ROW_BYTES: u32 = 16;
+
+/// Rows of the pixel float constant file.
+const PS_FLOAT_ROWS: u16 = 224;
+const _: () = assert!(PS_FLOAT_ROWS as u32 == MAX_PIXEL_SHADER_CONST);
 
 /// `VsDraw` bytes for the default render states.
 ///
@@ -688,11 +698,10 @@ fn emit_draw_view(
     let t_consts = CycleAddTimer::start(enc.op_sub_detail_ptr(OpSubDetail::RConsts));
     let vs_constants = match vs {
         VsSourceView::Programmable(value) => {
-            // As on the pixel side: a relative read names its row only at
-            // draw time, and the statically named rows stay bound even when
-            // the application has written fewer.
+            // A relative read names its row only when the shader runs, and
+            // takes every row past the ones bound for zero.
             let rows = if value.uses_rel_const() {
-                enc.vs_constants_populated_rows().max(value.max_const_used)
+                enc.vs_rows_for_relative_reads(value.max_const_used)
             } else {
                 value.max_const_used
             };
@@ -704,11 +713,11 @@ fn emit_draw_view(
     };
     let ps_constants = match ps {
         PsSourceView::Programmable(value) => {
-            // A `c[aL + N]` read names its row only at draw time. The
-            // statically named rows stay bound even when the application
-            // has populated fewer, so the bound prefix covers both.
+            // A `c[aL + N]` read names its row only when the shader runs,
+            // and no uniform tells the shader how many rows are bound. Few
+            // shaders have such a read, so the draw binds the whole file.
             let rows = if value.uses_rel_const() {
-                enc.ps_constants_populated_rows().max(value.max_const_used)
+                PS_FLOAT_ROWS
             } else {
                 value.max_const_used
             };
@@ -1413,6 +1422,15 @@ fn emit_draw_view(
             Command::set_vertex_bytes_at(p, n, VS_FLOAT_CONST_SLOT)
         };
         enc.emit_command(bind);
+    }
+    // How many rows those are, for the shader to tell an index past them. The
+    // number comes from the copied bytes, so the two are always the same.
+    if matches!(vs, VsSourceView::Programmable(value) if value.uses_rel_const()) {
+        let rows = vs_constants.as_raw().1 / CONSTANT_ROW_BYTES;
+        if enc.last_bound().vs_const_rows_changed(rows) {
+            let ptr = enc.alloc_scratch(&rows.to_ne_bytes());
+            enc.emit_command(Command::set_vertex_bytes_at(ptr, 4, VS_CONST_ROWS_SLOT));
+        }
     }
     // Half-pixel rasterization fixup (VS pos-fixup slot). Every DXSO/FF vertex
     // shader declares `constant float4 &pos_fixup` there and shifts
