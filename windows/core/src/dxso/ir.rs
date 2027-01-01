@@ -33,17 +33,16 @@ pub enum RegKind {
     Addr,
     RastOut,
     AttrOut,
+    /// A texture coordinate output `oTN`, in `vs_3_0` any output `oN`.
+    ///
+    /// The two share register type 6 (`D3DSPR_TEXCRDOUT`, `D3DSPR_OUTPUT`). In
+    /// `vs_3_0` the semantic comes from a matching `dcl_<usage> oN`
+    /// declaration, where SM2 has it in the register kind.
     TexcoordOut,
     ConstInt,
     ColorOut,
     DepthOut,
     Sampler,
-    /// SM3 unified VS output register (`o0..o11`).
-    ///
-    /// Semantic comes from a matching `dcl_<usage> oN` declaration — unlike
-    /// SM2 where the register kind itself encodes the slot
-    /// (RastOut/AttrOut/TexcoordOut).
-    Output,
     ConstBool,
     Loop,
     TempFloat16,

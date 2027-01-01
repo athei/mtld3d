@@ -153,7 +153,7 @@ const TYPE_ADDR: u32 = 3;
 const TYPE_RASTOUT: u32 = 4;
 const TYPE_TEXCOORDOUT: u32 = 6;
 const TYPE_COLOROUT: u32 = 8;
-const TYPE_OUTPUT: u32 = 11;
+const TYPE_OUTPUT: u32 = 6;
 
 /// `dcl_<usage>_<index>` token: bit 31 set + usage bits 0..4 + index bits 16..19.
 fn dcl_usage_token(usage: u8, index: u8) -> u32 {
@@ -2289,7 +2289,7 @@ fn texldd_uses_gradientcube_for_cube_sampler() {
 #[test]
 fn sm3_vs_position_output_resolves_via_dcl() {
     // vs_3_0 { dcl_position o2; mov o2, v0; }
-    // SM3 unifies outputs under reg type 11 (RegKind::Output); the
+    // SM3 unifies outputs under reg type 6 (`D3DSPR_OUTPUT`); the
     // `dcl_position` carries the semantic — register index alone is not
     // sufficient (could be o0, o2, o7…).
     let bc = vec![
@@ -2312,12 +2312,9 @@ fn sm3_vs_position_output_resolves_via_dcl() {
 
 #[test]
 fn sm3_vs_outputs_via_texcoordout_kind_resolve_through_dcl() {
-    // WoW's HLSL compiler ships SM3 outputs as `RegKind::TexcoordOut`
-    // (D3DSPR_TEXCRDOUT, type 6) — the type aliases D3DSPR_OUTPUT in SM3,
-    // with the dcl carrying the actual semantic. The output map keys on
-    // (kind, index) so these resolve through the dcl; matching only
-    // `RegKind::Output` (type 11) would leave them to fall through the SM2
-    // default that maps TexcoordOut[0] to `out.texcoord0`, so a
+    // D3DSPR_OUTPUT of SM3 and D3DSPR_TEXCRDOUT share type 6, with the dcl
+    // carrying the actual semantic. The output map has to come ahead of the
+    // SM2 default that maps TexcoordOut[0] to `out.texcoord0`, or a
     // dcl_position output would never write clip-space position and the
     // geometry would collapse.
     //

@@ -28,7 +28,6 @@ const TYPE_RASTOUT: u32 = 4;
 const TYPE_TEXCOORDOUT: u32 = 6;
 const TYPE_CONSTINT: u32 = 7;
 const TYPE_COLOROUT: u32 = 8;
-const TYPE_OUTPUT: u32 = 11;
 const TYPE_CONSTBOOL: u32 = 14;
 const TYPE_LOOP: u32 = 15;
 const TYPE_PREDICATE: u32 = 19;
@@ -396,15 +395,15 @@ fn accept_sm_3_0_ps_header() {
 #[test]
 fn parse_sm_3_0_vs_with_named_output() {
     // vs_3_0 { dcl_position o0; mov o0, v0; }
-    // SM3 VS unifies its outputs under RegKind::Output (reg type 11);
+    // SM3 VS unifies its outputs under type 6, which SM2 has for oTN;
     // the dcl_position carries the semantic.
     let bc = [
         VS3_HEADER,
         opcode_token(OP_DCL, 2),
         0x8000_0000, // usage_token: Position
-        dst_token(TYPE_OUTPUT, 0, 0xF, false),
+        dst_token(TYPE_TEXCOORDOUT, 0, 0xF, false),
         opcode_token(OP_MOV, 2),
-        dst_token(TYPE_OUTPUT, 0, 0xF, false),
+        dst_token(TYPE_TEXCOORDOUT, 0, 0xF, false),
         src_token(TYPE_INPUT, 0, SWIZ_IDENTITY, 0),
         END_TOKEN,
     ];
@@ -418,10 +417,10 @@ fn parse_sm_3_0_vs_with_named_output() {
                 usage_index,
                 reg,
                 ..
-            } if reg.kind == RegKind::Output => Some((*usage, *usage_index, reg.index)),
+            } if reg.kind == RegKind::TexcoordOut => Some((*usage, *usage_index, reg.index)),
             _ => None,
         })
-        .expect("expected an Output dcl");
+        .expect("expected an output dcl");
     assert_eq!(dcl, (DeclUsage::Position, 0, 0));
     assert_eq!(prog.instructions.len(), 1);
 }
@@ -463,6 +462,49 @@ fn an_output_of_vs_3_0_takes_a_relative_index() {
     assert_eq!(predicate.reg.kind, RegKind::Predicate);
 
     assert_eq!(parse(&bc[..3]).unwrap_err(), DxsoError::Truncated);
+}
+
+/// Types 11, 12 and 13 go on where the eleven bits of a constant's number end.
+#[test]
+fn constants_past_c2047_have_register_types_of_their_own() {
+    let read = |header, kind, number| {
+        let bc = [
+            header,
+            opcode_token(OP_DEF, 5),
+            dst_token(kind, 0, 0xF, false),
+            0,
+            0,
+            0,
+            0,
+            opcode_token(OP_MOV, 2),
+            dst_token(TYPE_TEMP, 0, 0xF, false),
+            src_token(kind, number, SWIZ_IDENTITY, 0),
+            END_TOKEN,
+        ];
+        parse(&bc).expect("a constant")
+    };
+    for (kind, first) in [(TYPE_CONST, 0), (11, 2048), (12, 4096), (13, 6144)] {
+        for number in [0, 2047] {
+            let prog = read(VS3_HEADER, kind, number);
+            let reg = prog.instructions[0].srcs[0].reg;
+            assert_eq!((reg.kind, reg.index), (RegKind::Const, first + number));
+            let defined = prog.def_constants[0].reg;
+            assert_eq!((defined.kind, defined.index), (RegKind::Const, first));
+        }
+    }
+    let limited = |header, rows| {
+        let violation = read(header, 11, 5).constant_register_violation(rows);
+        violation.map(|violation| violation.to_string())
+    };
+    assert_eq!(limited(VS3_HEADER, 8192), None);
+    assert_eq!(
+        limited(VS3_HEADER, 256).as_deref(),
+        Some("vs_3_0 uses c2053, limit 256")
+    );
+    assert_eq!(
+        limited(PS3_HEADER, 8192).as_deref(),
+        Some("ps_3_0 uses c2053, limit 224")
+    );
 }
 
 #[test]

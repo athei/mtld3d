@@ -29,12 +29,7 @@ const SHARED: usize = 16;
 pub const PLACES: usize = FIXED + EXTRAS + SHARED;
 
 /// The kinds an output register of model 3 has, whatever its semantic.
-const OUTPUT_KINDS: [RegKind; 4] = [
-    RegKind::RastOut,
-    RegKind::AttrOut,
-    RegKind::TexcoordOut,
-    RegKind::Output,
-];
+const OUTPUT_KINDS: [RegKind; 3] = [RegKind::RastOut, RegKind::AttrOut, RegKind::TexcoordOut];
 
 /// Brings the number of a vertex, below 2^32 and at most that as a `float`, to one half or less.
 const ROUND_SHARE: f32 = 0.5 / 4_294_967_296.0;

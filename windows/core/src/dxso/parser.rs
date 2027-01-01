@@ -143,12 +143,8 @@ pub fn parse(bytecode: &[u32]) -> Result<DxsoProgram, DxsoError> {
                 pos += 1;
                 let dst_token = *bytecode.get(pos).ok_or(DxsoError::Truncated)?;
                 pos += 1;
-                let kind = decode_reg_type(dst_token)?;
-                let reg = Register {
-                    kind,
-                    index: (dst_token & 0x7FF) as u16,
-                };
-                let decl = if kind == RegKind::Sampler {
+                let reg = decode_register(dst_token)?;
+                let decl = if reg.kind == RegKind::Sampler {
                     Declaration::Sampler {
                         texture_type: decode_texture_type((usage_token >> 27) & 0xF),
                         reg,
@@ -167,10 +163,7 @@ pub fn parse(bytecode: &[u32]) -> Result<DxsoProgram, DxsoError> {
             Opcode::Def => {
                 let dst_token = *bytecode.get(pos).ok_or(DxsoError::Truncated)?;
                 pos += 1;
-                let reg = Register {
-                    kind: decode_reg_type(dst_token)?,
-                    index: (dst_token & 0x7FF) as u16,
-                };
+                let reg = decode_register(dst_token)?;
                 let mut value = [0.0f32; 4];
                 for v in &mut value {
                     let bits = *bytecode.get(pos).ok_or(DxsoError::Truncated)?;
@@ -182,10 +175,7 @@ pub fn parse(bytecode: &[u32]) -> Result<DxsoProgram, DxsoError> {
             Opcode::DefI => {
                 let dst_token = *bytecode.get(pos).ok_or(DxsoError::Truncated)?;
                 pos += 1;
-                let reg = Register {
-                    kind: decode_reg_type(dst_token)?,
-                    index: (dst_token & 0x7FF) as u16,
-                };
+                let reg = decode_register(dst_token)?;
                 let mut value = [0i32; 4];
                 for v in &mut value {
                     let bits = *bytecode.get(pos).ok_or(DxsoError::Truncated)?;
@@ -198,10 +188,7 @@ pub fn parse(bytecode: &[u32]) -> Result<DxsoProgram, DxsoError> {
                 // Bool def constant: dst + 1 BOOL word.
                 let dst_token = *bytecode.get(pos).ok_or(DxsoError::Truncated)?;
                 pos += 1;
-                let reg = Register {
-                    kind: decode_reg_type(dst_token)?,
-                    index: (dst_token & 0x7FF) as u16,
-                };
+                let reg = decode_register(dst_token)?;
                 let bits = *bytecode.get(pos).ok_or(DxsoError::Truncated)?;
                 pos += 1;
                 def_bool_constants.push(DefBoolConstant {
@@ -343,10 +330,29 @@ pub fn parse(bytecode: &[u32]) -> Result<DxsoProgram, DxsoError> {
     })
 }
 
-const fn decode_reg_type(token: u32) -> Result<RegKind, DxsoError> {
+/// The register an operand token names.
+///
+/// The number has eleven bits. The float constants past `c2047`, which only
+/// software vertex processing has, are three more register types of 2048 each
+/// (`D3DSPR_CONST2` to `D3DSPR_CONST4`).
+const fn decode_register(token: u32) -> Result<Register, DxsoError> {
     let low = (token >> 28) & 0x7;
     let high = (token >> 11) & 0x3;
     let full = low | (high << 3);
+    let index = (token & 0x7FF) as u16;
+    let (kind, index) = match full {
+        11 => (RegKind::Const, 2048 + index),
+        12 => (RegKind::Const, 4096 + index),
+        13 => (RegKind::Const, 6144 + index),
+        _ => match decode_reg_type(full) {
+            Ok(kind) => (kind, index),
+            Err(error) => return Err(error),
+        },
+    };
+    Ok(Register { kind, index })
+}
+
+const fn decode_reg_type(full: u32) -> Result<RegKind, DxsoError> {
     Ok(match full {
         0 => RegKind::Temp,
         1 => RegKind::Input,
@@ -359,7 +365,6 @@ const fn decode_reg_type(token: u32) -> Result<RegKind, DxsoError> {
         8 => RegKind::ColorOut,
         9 => RegKind::DepthOut,
         10 => RegKind::Sampler,
-        11 => RegKind::Output,
         14 => RegKind::ConstBool,
         15 => RegKind::Loop,
         16 => RegKind::TempFloat16,
@@ -380,10 +385,10 @@ fn decode_dst(
     has_indexed_outputs: bool,
 ) -> Result<(DstOperand, usize), DxsoError> {
     let tok = *bc.get(pos).ok_or(DxsoError::Truncated)?;
-    let kind = decode_reg_type(tok)?;
+    let reg = decode_register(tok)?;
     let (rel_addr, consumed) = if tok & (1 << 13) == 0 {
         (None, 1)
-    } else if has_indexed_outputs && kind == RegKind::TexcoordOut {
+    } else if has_indexed_outputs && reg.kind == RegKind::TexcoordOut {
         (Some(decode_relative(bc, pos + 1)?), 2)
     } else {
         return Err(DxsoError::UnsupportedRelativeAddressing);
@@ -398,10 +403,7 @@ fn decode_dst(
     let mods = decode_dst_mods(tok);
     Ok((
         DstOperand {
-            reg: Register {
-                kind,
-                index: (tok & 0x7FF) as u16,
-            },
+            reg,
             write_mask: WriteMask(write_mask),
             mods,
             shift_scale,
@@ -415,10 +417,7 @@ fn decode_dst(
 fn decode_relative(bc: &[u32], pos: usize) -> Result<RelativeAddr, DxsoError> {
     let tok = *bc.get(pos).ok_or(DxsoError::Truncated)?;
     Ok(RelativeAddr {
-        reg: Register {
-            kind: decode_reg_type(tok)?,
-            index: (tok & 0x7FF) as u16,
-        },
+        reg: decode_register(tok)?,
         swizzle: decode_swizzle_bits((tok >> 16) & 0xFF),
     })
 }
@@ -434,7 +433,7 @@ fn decode_dst_mods(token: u32) -> DstMods {
 
 fn decode_src(bc: &[u32], pos: usize, sm1: bool) -> Result<(SrcOperand, usize), DxsoError> {
     let tok = *bc.get(pos).ok_or(DxsoError::Truncated)?;
-    let kind = decode_reg_type(tok)?;
+    let reg = decode_register(tok)?;
     let swizzle = decode_swizzle_bits((tok >> 16) & 0xFF);
     let modifier = decode_src_modifier(((tok >> 24) & 0xF) as u8);
     let (rel_addr, consumed) = if tok & (1 << 13) != 0 {
@@ -459,10 +458,7 @@ fn decode_src(bc: &[u32], pos: usize, sm1: bool) -> Result<(SrcOperand, usize), 
     };
     Ok((
         SrcOperand {
-            reg: Register {
-                kind,
-                index: (tok & 0x7FF) as u16,
-            },
+            reg,
             swizzle,
             modifier,
             rel_addr,

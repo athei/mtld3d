@@ -131,8 +131,12 @@ pub const fn r(index: u32) -> Reg {
 pub const fn v(index: u32) -> Reg {
     reg(1, index)
 }
+/// A float constant; from `c2048` on each 2048 have a register type of their own.
 pub const fn c(index: u32) -> Reg {
-    reg(2, index)
+    match index / 2048 {
+        0 => reg(2, index),
+        file => reg(10 + file, index % 2048),
+    }
 }
 /// The address register, or in a pixel shader texture coordinate `index`.
 pub const fn a(index: u32) -> Reg {

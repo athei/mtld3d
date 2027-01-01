@@ -184,7 +184,7 @@ fn semantics(program: &DxsoProgram) -> impl Iterator<Item = (DeclUsage, u16, Reg
             } => {
                 let is_output = matches!(
                     reg.kind,
-                    RegKind::Output | RegKind::RastOut | RegKind::AttrOut | RegKind::TexcoordOut
+                    RegKind::RastOut | RegKind::AttrOut | RegKind::TexcoordOut
                 );
                 let index = u16::try_from(usage_index).expect("a small index");
                 let names_none = (0..4).all(|lane| !mask.covers(lane));

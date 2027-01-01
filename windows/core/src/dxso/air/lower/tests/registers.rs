@@ -232,6 +232,57 @@ fn a_register_past_the_hardware_file_makes_the_file_larger() {
     }
 }
 
+/// From `c2048` on the bytecode names constants by three more register types.
+#[test]
+fn every_row_of_the_software_file_has_a_register() {
+    const ROWS: [u16; 7] = [2047, 2048, 4095, 4096, 6143, 6144, 8191];
+    let mut inputs = numbered_rows();
+    for row in ROWS {
+        inputs.set(row.into(), [f32::from(row), 0.5, 0.25, 1.0]);
+    }
+    inputs.set(0, [400.0; 4]);
+    let start = vertex_with_position().declare(DeclUsage::Texcoord, 0, o(1).all());
+    // With the index of 400 the sum has another type than the named constant.
+    let named = ROWS.map(|row| (row.into(), false, f32::from(row)));
+    let indexed = [(2048 - 400, true, 2048.0), (6144 - 400, true, 6144.0)];
+    let defined = start.clone().define(4096, [-7.0, 0.5, 0.25, 1.0]);
+    let definition = [(4096, false, -7.0), (4096 - 400, true, -7.0)];
+    let reads = named.into_iter().chain(indexed).map(|read| (&start, read));
+    for (program, (index, is_indexed, expected)) in
+        reads.chain(definition.into_iter().map(|read| (&defined, read)))
+    {
+        let source = if is_indexed {
+            c(index).relative(a(0), 0)
+        } else {
+            c(index).read()
+        };
+        let program =
+            program
+                .clone()
+                .op(MOVA, a(0).all(), &[c(0).lane(0)])
+                .op(MOV, o(1).all(), &[source]);
+        let name = format!("c{index}, indexed: {is_indexed}");
+        refused("", || {
+            let result = returned(&name, &program, &inputs);
+            assert_close(&name, result, [expected, 0.5, 0.25, 1.0]);
+        });
+    }
+
+    // The four rows of a matrix lie in two types.
+    for (row, lane) in (2046..2050).zip(0..4) {
+        let mut unit = [0.0; 4];
+        unit[lane] = 2.0;
+        inputs.set(row, unit);
+    }
+    inputs.set_attribute(1, [1.0, 2.0, 3.0, 4.0]);
+    let operands = [v(1).read(), c(2046).read()];
+    let program = start.op(program::M4X4, o(1).all(), &operands);
+    refused("", || {
+        let result = returned("a matrix", &program, &inputs);
+        assert_close("a matrix", result, [2.0, 4.0, 6.0, 8.0]);
+    });
+}
+
 /// The MSL emitter clamps the index only next to definitions, and so does this one.
 #[test]
 fn a_relative_index_is_not_clamped_without_a_definition() {

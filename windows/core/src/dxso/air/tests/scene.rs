@@ -410,9 +410,13 @@ impl Inputs {
         vertices.map(|vertex| vertex.as_chunks().0)
     }
 
-    /// Set a float constant.
+    /// Set a float constant; one past the buffer makes it larger.
     pub fn set(&mut self, index: usize, value: [f32; 4]) {
-        self.constants[LEAD + index] = value;
+        let row = LEAD + index;
+        if row >= self.constants.len() {
+            self.constants.resize(row + 1, [0.0; 4]);
+        }
+        self.constants[row] = value;
     }
 
     /// Give an attribute of a vertex shader one value in every vertex.

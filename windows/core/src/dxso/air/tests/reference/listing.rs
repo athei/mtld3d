@@ -134,7 +134,6 @@ fn register(Register { kind, index }: Register) -> String {
         RegKind::ColorOut => "oC",
         RegKind::DepthOut => "oDepth",
         RegKind::Sampler => "s",
-        RegKind::Output => "o",
         RegKind::ConstBool => "b",
         RegKind::Loop => return "aL".to_owned(),
         RegKind::MiscType => return ["vPos", "vFace"][usize::from(index.min(1))].to_owned(),

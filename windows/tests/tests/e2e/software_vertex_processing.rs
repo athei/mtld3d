@@ -104,6 +104,47 @@ fn a_software_device_draws_with_a_constant_past_c255() {
     assert_eq!(h.clear_pixel_shader(), D3D_OK);
 }
 
+/// [`VS3_READS_C300`] with another constant.
+///
+/// The number has eleven bits; each 2048 constants past `c2047` have a
+/// register type of their own, 11 to 13.
+fn reading_row(row: u32) -> [u32; 17] {
+    let kind = match row / 2048 {
+        0 => 2,
+        file => 10 + file,
+    };
+    let mut shader = VS3_READS_C300;
+    shader[15] = 0x80E4_0000 | ((kind & 7) << 28) | ((kind >> 3) << 11) | (row % 2048);
+    shader
+}
+
+#[test]
+fn a_software_device_draws_with_every_register_type_of_a_constant() {
+    let h = harness(D3DCREATE_SOFTWARE_VERTEXPROCESSING);
+    let ps = h.create_pixel_shader(&PS3_PASSES_COLOR);
+    assert_eq!(h.set_pixel_shader(&ps), D3D_OK);
+    assert_eq!(h.set_fvf(D3DFVF_XYZ), D3D_OK);
+    for row in [2047, 2048, 4095, 4096, 6143, 6144, 8191] {
+        let vs = h
+            .try_create_vertex_shader(&reading_row(row))
+            .unwrap_or_else(|hr| panic!("a vs_3_0 reading c{row}: {hr:#x}"));
+        assert_eq!(h.set_vertex_shader(&vs), D3D_OK);
+        assert_eq!(h.set_vertex_shader_constant_f(row, &GREEN), D3D_OK);
+        assert_eq!(draw_and_read(&h), 0xFF00_FF00, "c{row} reaches the draw");
+        assert_eq!(h.set_vertex_shader_constant_f(row, &RED), D3D_OK);
+        assert_eq!(draw_and_read(&h), 0xFFFF_0000, "c{row} changes the draw");
+        assert_eq!(h.clear_vertex_shader(), D3D_OK);
+    }
+    assert_eq!(h.clear_pixel_shader(), D3D_OK);
+
+    let hardware = harness(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+    assert_eq!(
+        hardware.try_create_vertex_shader(&reading_row(2048)).err(),
+        Some(D3DERR_INVALIDCALL),
+        "a hardware device's file stops at c255"
+    );
+}
+
 #[test]
 fn a_hardware_device_refuses_a_shader_and_a_write_past_c255() {
     let h = harness(D3DCREATE_HARDWARE_VERTEXPROCESSING);
