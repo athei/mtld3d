@@ -5,14 +5,18 @@
 //! uses that directory, and nothing in a folder says whose it is. So the run
 //! is a second process, for which macOS puts a component of our choice behind
 //! the user's cache directory. All that is below it is of that process.
+//!
+//! The first process removes the directory when the second has ended. When
+//! only the first is killed, the second ends itself and removes it.
 
 use std::{
     env,
     ffi::{OsStr, c_char, c_int},
     fs, io,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{self, Command},
+    process::{self, Command, Stdio},
+    thread,
 };
 
 /// Names the component. macOS reads it when a process first asks for the directory.
@@ -31,14 +35,16 @@ unsafe extern "C" {
 
 /// The directory that holds the caches of this process.
 ///
-/// `getconf` does not answer this: it ignores [`SUFFIX`].
+/// `getconf` does not answer this: it ignores [`SUFFIX`]. The path is absolute.
 pub fn root() -> io::Result<PathBuf> {
     let mut path = [0_u8; LONGEST];
     // SAFETY: the pointer and length describe `path`, which nothing else uses.
     let length = unsafe { confstr(USER_CACHE_DIR, path.as_mut_ptr().cast(), path.len()) };
     let path = length.checked_sub(1).and_then(|end| path.get(..end));
-    let path = path.ok_or_else(|| io::Error::other("macOS names no cache directory"))?;
-    Ok(Path::new(OsStr::from_bytes(path)).to_owned())
+    let path = path.map(|path| Path::new(OsStr::from_bytes(path)));
+    path.filter(|path| path.is_absolute())
+        .map(Path::to_owned)
+        .ok_or_else(|| io::Error::other("macOS names no cache directory"))
 }
 
 /// Do `work` in a second process with the same arguments, then remove its caches.
@@ -49,6 +55,7 @@ pub fn run(work: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> 
     let root = root().map_err(text)?;
     if let Some(name) = env::var_os(SUFFIX) {
         if name.as_bytes().starts_with(PREFIX.as_bytes()) && root.ends_with(&name) {
+            end_with_first(root);
             return work();
         }
         return Err(format!(
@@ -62,13 +69,38 @@ pub fn run(work: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> 
     if caches.exists() {
         return Err(format!("{} is already there", caches.display()));
     }
-    let status = Command::new(env::current_exe().map_err(text)?)
+    let mut second = Command::new(env::current_exe().map_err(text)?)
         .args(env::args_os().skip(1))
         .env(SUFFIX, name)
-        .status()
+        .stdin(Stdio::piped())
+        .spawn()
         .map_err(text)?;
-    fs::remove_dir_all(&caches).map_err(|error| format!("{}: {error}", caches.display()))?;
-    let code = status.code();
-    code.map(|code| code == 0)
-        .ok_or_else(|| format!("the run ended with {status}"))
+    // Held until the second has ended: `wait` closes the pipe it finds in the child.
+    let pipe = second.stdin.take();
+    let status = second.wait().map_err(text)?;
+    drop(pipe);
+    match fs::remove_dir_all(&caches) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(format!(
+            "the run ended with {status}, and {} stays: {error}",
+            caches.display()
+        )),
+        _ => status
+            .code()
+            .map(|code| code == 0)
+            .ok_or_else(|| format!("the run ended with {status}")),
+    }
+}
+
+/// End this second process when the first is gone, and remove its `caches`.
+///
+/// Nothing is written to the pipe on standard input, so its end says that
+/// the first process no longer holds it.
+fn end_with_first(caches: PathBuf) {
+    thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        // The other threads end as `rm` takes this process over, so none adds to the directory.
+        let error = Command::new("/bin/rm").arg("-rf").arg(&caches).exec();
+        eprintln!("{} stays: {error}", caches.display());
+        process::exit(1);
+    });
 }

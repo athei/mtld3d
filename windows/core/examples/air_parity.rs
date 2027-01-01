@@ -26,7 +26,8 @@
 //! Nothing is written outside the work directory, which keeps what Apple's
 //! compiler made for the next run, and Metal's own caches. Those of `parity`
 //! and `gpu` are in `mtld3d.air-parity-run.<pid>` in the user's cache directory
-//! and go when the run ends; one that is killed leaves them. Time only a
+//! and go when the run ends. Ctrl+C, which ends both its processes, can leave
+//! them. Time only a
 //! `production` build, on a quiet machine:
 //! `cargo build --profile production -p mtld3d-core --features
 //! mtld3d-core/disk-cache --target aarch64-apple-darwin --example air_parity`.

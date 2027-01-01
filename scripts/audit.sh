@@ -58,6 +58,7 @@ E2E_SPAWN_MESSAGE='raw thread spawn in an end-to-end test: use mtld3d_tests::spa
 # a one-line `thread::{...}` import, a bare `Builder::new`, and `spawn_scoped`.
 THREAD_SPAWN='thread::Builder|thread::(spawn|scope)([^A-Za-z0-9_]|$)|thread::\{[^}]*(Builder|spawn|scope)|(^|[^A-Za-z0-9_:])Builder::new([^A-Za-z0-9_]|$)|spawn_scoped'
 THREAD_SPAWN_SITES='unix/unix/src/scheduling.rs
+windows/core/examples/air_parity/own_caches.rs
 windows/core/src/shader_prewarm.rs
 windows/core/src/startup_work.rs
 windows/d3d9/src/encoder/calibration.rs
