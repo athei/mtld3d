@@ -442,11 +442,13 @@ impl VsOutputs {
         &self.extras
     }
 
-    /// Whether `dst` writes the lane that holds `FOG0`.
+    /// Whether `dst` writes the lane that holds `FOG0`, or may with a relative index.
     #[must_use]
     pub fn writes_fog(&self, dst: DstOperand) -> bool {
-        self.fog.is_some_and(|(reg, lane)| {
-            reg == (dst.reg.kind, dst.reg.index) && dst.write_mask.0 & lane.0 != 0
+        self.fog.is_some_and(|((kind, index), lane)| {
+            kind == dst.reg.kind
+                && (index == dst.reg.index || dst.rel_addr.is_some())
+                && dst.write_mask.0 & lane.0 != 0
         })
     }
 

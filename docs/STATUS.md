@@ -369,13 +369,10 @@ unless its entry says otherwise.
   for; and on another device it draws nothing, warned once. The
   `D3DFMT_D32_LOCKABLE` and `D3DFMT_S8_LOCKABLE` depth formats are refused
   on extended devices as on plain ones, as DXVK refuses both on every device.
-- SM3 relative addressing of anything but the float constants: an input
-  read through the loop counter (`v[aL]` in `ps_3_0` and `vs_3_0`) and a
-  `vs_3_0` output written through it (`o[aL]`). A shader that writes
-  `o[aL]` fails `CreateVertexShader` with `D3DERR_INVALIDCALL`; one that
-  reads `v[aL]` is created, but its translation fails with a logged error
-  and its draws are left out, so this one does not fail cleanly. No known
-  title needs either.
+- An SM3 input read through the loop counter (`v[aL]` in `ps_3_0` and
+  `vs_3_0`) under `shader.language = msl`. The shader is created, but its
+  translation fails with a logged error and its draws are left out, so this
+  one does not fail cleanly. AIR translates it. No known title needs it.
 - A draw that samples the colour render target it is drawing into (a
   feedback loop) has no hazard handling, and nothing detects the bind, so
   this one does not fail cleanly. Metal leaves the result undefined, and an

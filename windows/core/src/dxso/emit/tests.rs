@@ -2396,6 +2396,55 @@ fn sm3_vs_color_and_texcoord_outputs_resolve_via_dcl() {
 }
 
 #[test]
+fn an_indexed_output_picks_one_of_the_declared_members() {
+    // vs_3_0 {
+    //     dcl_position o0; dcl_texcoord2 o1; dcl_color0 o3;
+    //     defi i0, 2, 0, 2, 0;
+    //     loop aL, i0; mov o[aL + 1].xy, c4; endloop
+    // }
+    let bc = vec![
+        VS3_HEADER,
+        opcode_token(OP_DCL, 2),
+        dcl_usage_token(DCL_POSITION, 0),
+        dst_token(TYPE_TEXCOORDOUT, 0, 0xF, false),
+        opcode_token(OP_DCL, 2),
+        dcl_usage_token(DCL_TEXCOORD, 2),
+        dst_token(TYPE_TEXCOORDOUT, 1, 0xF, false),
+        opcode_token(OP_DCL, 2),
+        dcl_usage_token(DCL_COLOR, 0),
+        dst_token(TYPE_TEXCOORDOUT, 3, 0xF, false),
+        opcode_token(OP_DEFI, 5),
+        dst_token(TYPE_CONSTINT, 0, 0xF, false),
+        2,
+        0,
+        2,
+        0,
+        opcode_token(OP_LOOP, 2),
+        src_token(TYPE_LOOP, 0, SWIZ_IDENTITY, 0),
+        src_token(TYPE_CONSTINT, 0, SWIZ_IDENTITY, 0),
+        opcode_token(OP_MOV, 3),
+        dst_token(TYPE_TEXCOORDOUT, 1, 0b0011, false) | (1 << 13),
+        src_token(TYPE_LOOP, 0, SWIZ_IDENTITY, 0),
+        src_token(TYPE_CONST, 4, SWIZ_IDENTITY, 0),
+        opcode_token(OP_ENDLOOP, 0),
+        END_TOKEN,
+    ];
+    let vs = parse(&bc).expect("VS3 parse");
+    let vs_msl = emit_vs_programmable(&vs).expect("emit VS3");
+    for line in [
+        "float4 _indexed = vs_c[4];",
+        "switch (aL_0 + 1) {",
+        "case 0:\n    out.position.xy = (_indexed).xy;\n    break;",
+        "case 1:\n    out.texcoord2.xy = (_indexed).xy;\n    break;",
+        "case 3:\n    out.color0.xy = (_indexed).xy;\n    break;",
+    ] {
+        assert!(vs_msl.contains(line), "no {line:?} in:\n{vs_msl}");
+    }
+    assert!(!vs_msl.contains("case 2:"), "o2 is not declared:\n{vs_msl}");
+    metal_compile_or_fail(&vs_msl);
+}
+
+#[test]
 fn sm3_ps_input_texcoord_resolves_via_dcl() {
     // ps_3_0 { dcl_texcoord3 v5; mov oC0, v5; }
     // The PS input map must distinguish color from texcoord by the dcl

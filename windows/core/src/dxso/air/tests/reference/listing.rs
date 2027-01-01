@@ -4,7 +4,10 @@ use std::fmt::Write;
 
 use crate::dxso::{
     Declaration, DxsoProgram, RegKind,
-    ir::{DstMods, DstOperand, InstrFlags, Instruction, Register, SrcModifier, SrcOperand},
+    ir::{
+        DstMods, DstOperand, InstrFlags, Instruction, Register, RelativeAddr, SrcModifier,
+        SrcOperand,
+    },
     link::Semantic,
     opcode::Opcode,
 };
@@ -165,8 +168,20 @@ fn destination(dst: DstOperand) -> String {
     };
     format!(
         "{}{}{saturate}{shift}",
-        register(dst.reg),
+        indexed(dst.reg, dst.rel_addr.as_ref()),
         lanes(dst.write_mask.0)
+    )
+}
+
+/// A register, with the one of its relative index in brackets.
+fn indexed(name: Register, index: Option<&RelativeAddr>) -> String {
+    let name = register(name);
+    index.map_or_else(
+        || name.clone(),
+        |relative| {
+            let lane = LANES[usize::from(relative.swizzle.0[0])];
+            format!("{name}[{}.{lane}]", register(relative.reg))
+        },
     )
 }
 
@@ -180,14 +195,7 @@ fn source(src: &SrcOperand) -> String {
         let lanes = src.swizzle.0.iter().map(|&lane| LANES[usize::from(lane)]);
         std::iter::once('.').chain(lanes).collect()
     };
-    let name = register(src.reg);
-    let name = src.rel_addr.map_or_else(
-        || name.clone(),
-        |relative| {
-            let lane = LANES[usize::from(relative.swizzle.0[0])];
-            format!("{name}[{}.{lane}]", register(relative.reg))
-        },
-    );
+    let name = indexed(src.reg, src.rel_addr.as_ref());
     let operand = format!("{name}{swizzle}");
     match src.modifier {
         SrcModifier::None => operand,

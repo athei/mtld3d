@@ -266,7 +266,8 @@ pub fn parse(bytecode: &[u32]) -> Result<DxsoProgram, DxsoError> {
                 let mut remaining = token_count;
 
                 let dst = if opcode.has_destination() && remaining >= 1 {
-                    let (d, consumed) = decode_dst(bytecode, pos)?;
+                    let has_indexed_outputs = shader_type == ShaderType::Vertex && major == 3;
+                    let (d, consumed) = decode_dst(bytecode, pos, has_indexed_outputs)?;
                     pos += consumed;
                     remaining = remaining
                         .checked_sub(consumed)
@@ -369,12 +370,24 @@ const fn decode_reg_type(token: u32) -> Result<RegKind, DxsoError> {
     })
 }
 
-fn decode_dst(bc: &[u32], pos: usize) -> Result<(DstOperand, usize), DxsoError> {
+/// Decode a destination token and, for an indexed output, the token of its index.
+///
+/// Only `vs_3_0` has destinations with relative addressing, its outputs, which
+/// `has_indexed_outputs` says.
+fn decode_dst(
+    bc: &[u32],
+    pos: usize,
+    has_indexed_outputs: bool,
+) -> Result<(DstOperand, usize), DxsoError> {
     let tok = *bc.get(pos).ok_or(DxsoError::Truncated)?;
-    if tok & (1 << 13) != 0 {
-        return Err(DxsoError::UnsupportedRelativeAddressing);
-    }
     let kind = decode_reg_type(tok)?;
+    let (rel_addr, consumed) = if tok & (1 << 13) == 0 {
+        (None, 1)
+    } else if has_indexed_outputs && kind == RegKind::TexcoordOut {
+        (Some(decode_relative(bc, pos + 1)?), 2)
+    } else {
+        return Err(DxsoError::UnsupportedRelativeAddressing);
+    };
     let write_mask = ((tok >> 16) & 0xF) as u8;
     let shift_raw = ((tok >> 24) & 0xF) as i8;
     let shift_scale = if shift_raw & 0x8 != 0 {
@@ -392,9 +405,22 @@ fn decode_dst(bc: &[u32], pos: usize) -> Result<(DstOperand, usize), DxsoError> 
             write_mask: WriteMask(write_mask),
             mods,
             shift_scale,
+            rel_addr,
         },
-        1,
+        consumed,
     ))
+}
+
+/// Decode the token behind a relative operand, which names the index.
+fn decode_relative(bc: &[u32], pos: usize) -> Result<RelativeAddr, DxsoError> {
+    let tok = *bc.get(pos).ok_or(DxsoError::Truncated)?;
+    Ok(RelativeAddr {
+        reg: Register {
+            kind: decode_reg_type(tok)?,
+            index: (tok & 0x7FF) as u16,
+        },
+        swizzle: decode_swizzle_bits((tok >> 16) & 0xFF),
+    })
 }
 
 /// The result modifiers of a destination token.
@@ -426,15 +452,7 @@ fn decode_src(bc: &[u32], pos: usize, sm1: bool) -> Result<(SrcOperand, usize), 
             };
             (Some(rel), 1)
         } else {
-            let rel_tok = *bc.get(pos + 1).ok_or(DxsoError::Truncated)?;
-            let rel = RelativeAddr {
-                reg: Register {
-                    kind: decode_reg_type(rel_tok)?,
-                    index: (rel_tok & 0x7FF) as u16,
-                },
-                swizzle: decode_swizzle_bits((rel_tok >> 16) & 0xFF),
-            };
-            (Some(rel), 2)
+            (Some(decode_relative(bc, pos + 1)?), 2)
         }
     } else {
         (None, 1)

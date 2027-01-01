@@ -3453,6 +3453,62 @@ fn sm3_packed_and_split_registers_link_by_semantic_lanes() {
     }
 }
 
+/// `vs_3_0` writing `c[aL]` to the texture coordinate output `o[aL + 1]` in a `loop` over `i0`.
+#[rustfmt::skip]
+const VS3_INDEXED_OUTPUTS: [u32; 32] = [
+    0xFFFE_0300,                                        // vs_3_0
+    0x0200_001F, 0x8000_0000, 0x900F_0000,              // dcl_position v0
+    0x0200_001F, 0x8000_0000, 0xE00F_0000,              // dcl_position o0
+    0x0200_001F, 0x8000_0005, 0xE00F_0001,              // dcl_texcoord0 o1
+    0x0200_001F, 0x8001_0005, 0xE00F_0002,              // dcl_texcoord1 o2
+    0x0200_0001, 0xE00F_0000, 0x90E4_0000,              // mov o0, v0
+    0x0200_0001, 0xE00F_0001, 0xA0E4_0002,              // mov o1, c2
+    0x0200_0001, 0xE00F_0002, 0xA0E4_0002,              // mov o2, c2
+    0x0200_001B, 0xF0E4_0800, 0xF0E4_0000,              // loop aL, i0
+    0x0400_0001, 0xE00F_2001, 0xF0E4_0800,              // mov o[aL + 1],
+                 0xA0E4_2000, 0xF0E4_0800,              //   c[aL]
+    0x0000_001D,                                        // endloop
+    0x0000_FFFF,                                        // end
+];
+
+/// `ps_3_0 { dcl_texcoord0 v0; dcl_texcoord1 v1; add oC0, v0, v1; }`.
+#[rustfmt::skip]
+const PS3_ADD_TEXCOORDS: [u32; 12] = [
+    0xFFFF_0300,                                        // ps_3_0
+    0x0200_001F, 0x8000_0005, 0x900F_0000,              // dcl_texcoord0 v0
+    0x0200_001F, 0x8001_0005, 0x900F_0001,              // dcl_texcoord1 v1
+    0x0300_0002, 0x800F_0800, 0x90E4_0000, 0x90E4_0001, // add oC0, v0, v1
+    0x0000_FFFF,                                        // end
+];
+
+/// The loop constant decides which outputs of one shader the draw writes.
+#[test]
+fn sm3_outputs_written_through_the_loop_counter() {
+    let h = Harness::new();
+    // Red, green, and black for an output the loop leaves alone.
+    let rows = [
+        1.0, 0.0, 0.0, 0.5, 0.0, 1.0, 0.0, 0.5, 0.0, 0.0, 0.0, 0.5_f32,
+    ];
+    assert_eq!(h.set_vertex_shader_constant_f(0, &rows), 0, "SetVSConstF");
+    for (counter, expected, what) in [
+        ([2, 0, 1, 0], 0xFFFF_FF00, "both outputs"),
+        ([1, 0, 1, 0], 0xFFFF_0000, "the first output"),
+        ([1, 1, 1, 0], 0xFF00_FF00, "the second output"),
+        ([0, 0, 1, 0], 0xFF00_0000, "neither output"),
+    ] {
+        assert_eq!(
+            h.set_vertex_shader_constant_i(0, &counter),
+            0,
+            "SetVSConstI"
+        );
+        assert_eq!(
+            draw_pair(&h, &VS3_INDEXED_OUTPUTS, &PS3_ADD_TEXCOORDS),
+            expected,
+            "a loop over {counter:?} writes {what}"
+        );
+    }
+}
+
 /// `vs_3_0` writing a red diffuse and no semantic outside the fixed set.
 #[rustfmt::skip]
 const VS3_RED_DIFFUSE: [u32; 23] = [

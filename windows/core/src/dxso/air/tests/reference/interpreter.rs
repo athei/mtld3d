@@ -22,7 +22,10 @@ use super::{
 };
 use crate::dxso::{
     DxsoProgram, RegKind, ShaderType,
-    ir::{DstMods, DstOperand, InstrFlags, Instruction, Register, SrcModifier, SrcOperand},
+    ir::{
+        DstMods, DstOperand, InstrFlags, Instruction, Register, RelativeAddr, SrcModifier,
+        SrcOperand,
+    },
     opcode::Opcode,
 };
 
@@ -94,6 +97,18 @@ impl Thread {
     fn exchange(&mut self, (register, row): &mut Replaced) {
         let current = self.registers.entry(*register).or_insert(ZERO_ROW);
         std::mem::swap(current, row);
+    }
+
+    /// Make unknown the lanes a write to an output may change that nobody knows the number of.
+    fn forget_outputs(&mut self, dst: DstOperand) {
+        let registers = self.registers.iter_mut();
+        for (_, row) in registers.filter(|((kind, _), _)| *kind == dst.reg.kind) {
+            for (lane, number) in (0..).zip(row) {
+                if dst.write_mask.covers(lane) {
+                    *number = Number::UNKNOWN;
+                }
+            }
+        }
     }
 
     const fn is_killed(&self) -> bool {
@@ -359,6 +374,12 @@ impl<'a> Machine<'a> {
         let Some(dst) = instruction.dst else {
             return;
         };
+        if dst.rel_addr.is_some() {
+            for index in (0..self.threads.len()).filter(|&index| has(mask, index)) {
+                self.threads[index].forget_outputs(dst);
+            }
+            return;
+        }
         let threads = self.threads.iter_mut().enumerate();
         for (_, thread) in threads.filter(|&(index, _)| has(mask, index)) {
             if instruction.opcode == Opcode::TexKill {
@@ -490,6 +511,17 @@ impl<'a> Machine<'a> {
         self.counters.last().copied().unwrap_or(0)
     }
 
+    /// What a relative index adds to the number of a register, if it is known.
+    fn distance(&self, thread: &Thread, relative: RelativeAddr) -> Option<i32> {
+        if relative.reg.kind == RegKind::Loop {
+            return Some(self.counter());
+        }
+        let name = (relative.reg.kind, relative.reg.index);
+        let address = thread.registers.get(&name);
+        let lane = usize::from(relative.swizzle.0[0]);
+        whole_number(address.map_or(Number::ZERO, |row| row[lane]))
+    }
+
     /// The four lanes of an operand, `offset` registers further on.
     fn read_row(&self, index: usize, operand: &SrcOperand, offset: i32) -> Row {
         let Register {
@@ -499,15 +531,7 @@ impl<'a> Machine<'a> {
         let thread = &self.threads[index];
         let mut at = Some(i32::from(number) + offset);
         if let Some(relative) = operand.rel_addr {
-            let distance = if relative.reg.kind == RegKind::Loop {
-                Some(self.counter())
-            } else {
-                let address = thread
-                    .registers
-                    .get(&(relative.reg.kind, relative.reg.index));
-                let lane = usize::from(relative.swizzle.0[0]);
-                whole_number(address.map_or(Number::ZERO, |row| row[lane]))
-            };
+            let distance = self.distance(thread, relative);
             at = at.zip(distance).map(|(at, distance)| at + distance);
         }
         let Some(at) = at else {
@@ -644,8 +668,19 @@ impl<'a> Machine<'a> {
         };
         let result = arithmetic::saturated(result, dst.mods.contains(DstMods::SATURATE));
         let lanes = self.predicated(index, instruction);
+        let mut number = dst.reg.index;
+        if let Some(relative) = dst.rel_addr {
+            let Some(distance) = self.distance(&self.threads[index], relative) else {
+                return self.threads[index].forget_outputs(dst);
+            };
+            // Past the declared outputs D3D9 leaves the write open; the project drops it.
+            let Ok(at) = u16::try_from(i32::from(number) + distance) else {
+                return;
+            };
+            number = at;
+        }
         let thread = &mut self.threads[index];
-        let name = (dst.reg.kind, dst.reg.index);
+        let name = (dst.reg.kind, number);
         let register = thread.registers.entry(name).or_insert(ZERO_ROW);
         thread.replaced = Some((name, *register));
         for lane in 0..4_u8 {

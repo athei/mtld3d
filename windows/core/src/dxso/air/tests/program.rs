@@ -176,10 +176,10 @@ pub const fn label(index: u32) -> Reg {
 }
 pub const P0: Reg = reg(19, 0);
 
-/// A destination operand.
-// Copy: one token, used in several programs of a test.
+/// A destination operand and the token of its relative index.
+// Copy: two tokens, used in several programs of a test.
 #[derive(Clone, Copy)]
-pub struct Dst(u32);
+pub struct Dst(u32, Option<u32>);
 
 /// A source operand and the token of its relative index.
 // Copy: two tokens, used in several programs of a test.
@@ -189,11 +189,11 @@ pub struct Src(u32, Option<u32>);
 impl Reg {
     /// Write the lanes of `mask`.
     pub const fn write(self, mask: u32) -> Dst {
-        Dst(self.0 | (mask << 16))
+        Dst(self.0 | (mask << 16), None)
     }
 
     pub const fn all(self) -> Dst {
-        Dst(self.0 | ALL_LANES)
+        Dst(self.0 | ALL_LANES, None)
     }
 
     pub const fn read(self) -> Src {
@@ -237,22 +237,34 @@ impl Dst {
     }
 
     pub const fn saturate(self) -> Self {
-        Self(self.0 | (1 << 20))
+        Self(self.0 | (1 << 20), self.1)
     }
 
     /// `_pp`, a hint that fewer bits are enough.
     pub const fn partial(self) -> Self {
-        Self(self.0 | (1 << 21))
+        Self(self.0 | (1 << 21), self.1)
     }
 
     /// `_centroid`, which moves an input only in a pixel with several samples.
     pub const fn centroid(self) -> Self {
-        Self(self.0 | (1 << 22))
+        Self(self.0 | (1 << 22), self.1)
     }
 
     /// Multiply by a power of two, from its four bits.
     pub const fn shift(self, bits: u32) -> Self {
-        Self(self.0 | (bits << 24))
+        Self(self.0 | (bits << 24), self.1)
+    }
+
+    /// The loop counter plus the register, which D3D9 allows for an output.
+    pub const fn counted(self) -> Self {
+        let Src(index, _) = AL.read();
+        Self(self.0 | RELATIVE, Some(index))
+    }
+
+    /// Lane `lane` of `index` plus the register.
+    pub const fn relative(self, index: Reg, lane: u32) -> Self {
+        let Src(index, _) = index.lane(lane);
+        Self(self.0 | RELATIVE, Some(index))
     }
 }
 
@@ -325,7 +337,7 @@ impl Program {
     }
 
     /// `dcl_usage`, for the lanes `register` writes.
-    pub fn declare(self, usage: DeclUsage, index: u32, Dst(register): Dst) -> Self {
+    pub fn declare(self, usage: DeclUsage, index: u32, Dst(register, _): Dst) -> Self {
         let usage = 0x8000_0000 | u32::from(usage as u8) | (index << 16);
         self.definition(DCL, &[usage, register])
     }
@@ -334,8 +346,8 @@ impl Program {
     ///
     /// The position has only two lanes.
     pub fn declare_raster(self, register: Reg) -> Self {
-        let Dst(position) = VPOS.all();
-        let Dst(token) = register.all();
+        let Dst(position, _) = VPOS.all();
+        let Dst(token, _) = register.all();
         let mask = if token == position { 0b0011 } else { 0b1111 };
         self.declare(DeclUsage::Position, 0, register.write(mask))
     }
@@ -347,25 +359,25 @@ impl Program {
             TextureType::TextureCube => 3,
             TextureType::Texture3D => 4,
         };
-        let Dst(register) = s(slot).all();
+        let Dst(register, _) = s(slot).all();
         let kind = 0x8000_0000 | (kind << 27);
         self.definition(DCL, &[kind, register])
     }
 
     pub fn define(self, index: u32, value: [f32; 4]) -> Self {
-        let Dst(register) = c(index).all();
+        let Dst(register, _) = c(index).all();
         let [x, y, z, w] = value.map(f32::to_bits);
         self.definition(DEF, &[register, x, y, z, w])
     }
 
     pub fn define_int(self, index: u32, value: [i32; 4]) -> Self {
-        let Dst(register) = int(index).all();
+        let Dst(register, _) = int(index).all();
         let [x, y, z, w] = value.map(i32::cast_unsigned);
         self.definition(DEFI, &[register, x, y, z, w])
     }
 
     pub fn define_bool(self, index: u32, value: bool) -> Self {
-        let Dst(register) = boolean(index).all();
+        let Dst(register, _) = boolean(index).all();
         self.definition(DEFB, &[register, value.into()])
     }
 
@@ -394,7 +406,8 @@ impl Program {
 
     /// Add an instruction; `opcode` includes its control bits.
     pub fn op(self, opcode: u32, dst: Dst, sources: &[Src]) -> Self {
-        self.instruction(opcode, &[dst.0], sources)
+        let first: Vec<_> = std::iter::once(dst.0).chain(dst.1).collect();
+        self.instruction(opcode, &first, sources)
     }
 
     /// Add an instruction that reads copies of its constants and inputs.
@@ -433,7 +446,11 @@ impl Program {
     /// Add an instruction that runs in the lanes where `predicate` holds.
     pub fn op_if(self, predicate: Src, opcode: u32, dst: Dst, sources: &[Src]) -> Self {
         let Src(token, index) = predicate;
-        let first: Vec<_> = [dst.0, token].into_iter().chain(index).collect();
+        let first: Vec<_> = std::iter::once(dst.0)
+            .chain(dst.1)
+            .chain([token])
+            .chain(index)
+            .collect();
         self.instruction(opcode | PREDICATED, &first, sources)
     }
 

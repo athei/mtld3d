@@ -34,7 +34,7 @@ use mtld3d_types::{MAX_SOFTWARE_VERTEX_SHADER_CONST, MAX_VERTEX_SHADER_CONST};
 use super::{
     ir::{
         Declaration, DstMods, DstOperand, DxsoProgram, InstrFlags, Instruction, RegKind, Register,
-        ShaderType, SrcModifier, SrcOperand, Swizzle, TextureType, WriteMask,
+        RelativeAddr, ShaderType, SrcModifier, SrcOperand, Swizzle, TextureType, WriteMask,
     },
     link::{self, PsInputs, Semantic, VsOutputs},
     opcode::Opcode,
@@ -2454,7 +2454,7 @@ fn translate_instruction(
             let v = format!("{by} + {m01} * ({bump}).x + {m11} * ({bump}).y");
             let coord4 = format!("float4({u}, {v}, {bz}, {bw})");
             let sampled = sample_or_compare(ctx, n, &coord4, None, None);
-            store_dst(out, *dst, &sampled, ctx, None);
+            store_dst(out, *dst, &sampled, ctx, None)?;
             if matches!(inst.opcode, Opcode::TexBemL) {
                 let target = register_write_target(dst.reg, ctx);
                 let (lscale, loffset) = bump_lum_exprs(n);
@@ -2811,7 +2811,7 @@ fn translate_instruction(
         // Predicated execution keeps each destination component whose
         // corresponding swizzled predicate component is false. The destination
         // write mask narrows both the value and predicate vectors together.
-        store_dst(out, dst, &expr, ctx, inst.predicate.as_ref());
+        store_dst(out, dst, &expr, ctx, inst.predicate.as_ref())?;
     }
     Ok(())
 }
@@ -2919,6 +2919,32 @@ fn loads_source(inst: &Instruction, index: usize) -> bool {
     !(operand.reg.kind == RegKind::Sampler || (inst.opcode == Opcode::Loop && index == 0))
 }
 
+/// The scalar int a relative operand adds to its register number.
+fn relative_index_expr(rel: RelativeAddr, ctx: &EmitContext) -> Result<String, EmitError> {
+    Ok(match rel.reg.kind {
+        // `a0` — scalar-sourced from the first swizzle component.
+        RegKind::Addr => {
+            let rel_component = b"xyzw"[rel.swizzle.0[0] as usize] as char;
+            format!("a.{rel_component}")
+        }
+        // `aL` — the int loop counter of the innermost enclosing loop.
+        RegKind::Loop => current_loop_al(ctx).map_or_else(
+            || {
+                mtld3d_shared::log_once_warn!(target: super::LOG_TARGET,
+                    "dxso: [aL + N] outside a loop scope → indexes from 0"
+                );
+                "0".to_string()
+            },
+            |idx| format!("aL_{idx}"),
+        ),
+        other => {
+            return Err(EmitError::UnsupportedRegisterKind(format!(
+                "rel_addr using unsupported register {other:?}"
+            )));
+        }
+    })
+}
+
 fn load_src(src: &SrcOperand, ctx: &EmitContext) -> Result<String, EmitError> {
     let base = if let Some(rel) = src.rel_addr {
         // Relative addressing: `c[<index> + N]`. D3D9 allows this only on the
@@ -2933,28 +2959,7 @@ fn load_src(src: &SrcOperand, ctx: &EmitContext) -> Result<String, EmitError> {
                 src.reg.kind
             )));
         }
-        let rel_index = match rel.reg.kind {
-            // `a0` — scalar-sourced from the first swizzle component.
-            RegKind::Addr => {
-                let rel_component = b"xyzw"[rel.swizzle.0[0] as usize] as char;
-                format!("a.{rel_component}")
-            }
-            // `aL` — the int loop counter of the innermost enclosing loop.
-            RegKind::Loop => current_loop_al(ctx).map_or_else(
-                || {
-                    mtld3d_shared::log_once_warn!(target: super::LOG_TARGET,
-                        "dxso: c[aL + N] outside a loop scope → indexes from 0"
-                    );
-                    "0".to_string()
-                },
-                |idx| format!("aL_{idx}"),
-            ),
-            other => {
-                return Err(EmitError::UnsupportedRegisterKind(format!(
-                    "rel_addr using unsupported register {other:?}"
-                )));
-            }
-        };
+        let rel_index = relative_index_expr(rel, ctx)?;
         let buf = if ctx.is_vertex() { "vs_c" } else { "ps_c" };
         if ctx.def_consts.is_empty() {
             format!("{buf}[{rel_index} + {}]", src.reg.index)
@@ -3210,8 +3215,7 @@ fn store_dst(
     value: &str,
     ctx: &EmitContext,
     predicate: Option<&SrcOperand>,
-) {
-    let target = register_write_target(dst.reg, ctx);
+) -> Result<(), EmitError> {
     // PS 1.x result shift modifier (`_x2`/`_x4`/`_x8`, `_d2`/`_d4`/`_d8`):
     // multiply the result by 2^shift_scale, applied before `_sat`. The field
     // is zero for every SM2+ shader, so SM2/SM3 emit is unchanged.
@@ -3228,8 +3232,36 @@ fn store_dst(
     } else {
         scaled
     };
-
     let mask = dst.write_mask;
+    let Some(rel) = dst.rel_addr else {
+        let target = register_write_target(dst.reg, ctx);
+        store_lanes(out, target, value, mask, predicate);
+        return Ok(());
+    };
+    // `o[aL + N]`: the outputs are members and locals, not an array, so the
+    // index picks one of the declared ones. D3D9 leaves a write past them
+    // undefined, and here it goes nowhere.
+    let index = relative_index_expr(rel, ctx)?;
+    let _ = writeln!(out, "    {{\n    float4 _indexed = {value};");
+    let _ = writeln!(out, "    switch ({index} + {}) {{", dst.reg.index);
+    let targets = ctx.vs_output_map.into_iter().flatten();
+    for ((_, number), target) in targets.filter(|((kind, _), _)| *kind == dst.reg.kind) {
+        let _ = writeln!(out, "    case {number}:");
+        store_lanes(out, target.clone(), "_indexed".to_owned(), mask, predicate);
+        w(out, "    break;\n");
+    }
+    w(out, "    default: break;\n    }\n    }\n");
+    Ok(())
+}
+
+/// Assign the lanes `mask` names of `value` to `target`, where the predicate holds if there is one.
+fn store_lanes(
+    out: &mut String,
+    target: String,
+    value: String,
+    mask: WriteMask,
+    predicate: Option<&SrcOperand>,
+) {
     let (target, value) = if mask == WriteMask::ALL {
         (target, value)
     } else {

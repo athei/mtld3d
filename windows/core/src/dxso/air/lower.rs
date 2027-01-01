@@ -588,9 +588,12 @@ impl<'a> Lowering<'a> {
     fn store(
         &mut self,
         dst: DstOperand,
-        mut value: Lanes,
+        value: Lanes,
         predicate: Option<&SrcOperand>,
     ) -> Result<(), AirError> {
+        if let Some(rel) = dst.rel_addr {
+            return self.store_indexed(dst, rel, value, predicate);
+        }
         let mask = dst.write_mask.0;
         let Some(place) = self.place(dst.reg, mask)? else {
             return Ok(());
@@ -599,16 +602,69 @@ impl<'a> Lowering<'a> {
         self.start_write(place);
         for lane in lanes(mask) {
             let at = usize::from(lane);
-            if dst.shift_scale != 0 {
-                value[at] = self.scale(value[at], 2.0_f32.powi(dst.shift_scale.into()));
-            }
-            if dst.mods.contains(DstMods::SATURATE) {
-                value[at] = self.builder.call(Intrinsic::Saturate, &[value[at]]);
-            }
+            let new = self.shaped(dst, value[at]);
             let old = self.registers[place][at];
-            self.registers[place][at] = self.choose(predicate, lane, value[at], old);
+            self.registers[place][at] = self.choose(predicate, lane, new, old);
         }
         Ok(())
+    }
+
+    /// A lane of a result under the shift and the limit of its destination.
+    fn shaped(&mut self, dst: DstOperand, mut value: Value) -> Value {
+        if dst.shift_scale != 0 {
+            value = self.scale(value, 2.0_f32.powi(dst.shift_scale.into()));
+        }
+        if dst.mods.contains(DstMods::SATURATE) {
+            value = self.builder.call(Intrinsic::Saturate, &[value]);
+        }
+        value
+    }
+
+    /// As [`Self::store`], to the output whose number is that of `dst` plus an index.
+    ///
+    /// Each declared output takes the value where the index names it. D3D9
+    /// leaves a write past them undefined, and here it goes nowhere.
+    fn store_indexed(
+        &mut self,
+        dst: DstOperand,
+        rel: RelativeAddr,
+        mut value: Lanes,
+        predicate: Option<&SrcOperand>,
+    ) -> Result<(), AirError> {
+        let mask = dst.write_mask.0;
+        let offset = self.offset(rel)?;
+        let base = self.builder.i32(dst.reg.index.into());
+        let index = self.builder.add_wrapping(offset, base);
+        for lane in lanes(mask) {
+            let lane = &mut value[usize::from(lane)];
+            *lane = self.shaped(dst, *lane);
+        }
+        for (number, place) in (0..).zip(self.indexed_places(dst)) {
+            let Some(place) = place else {
+                continue;
+            };
+            let number = self.builder.i32(number);
+            let is_named = self.builder.icmp(IntCompare::Equal, index, number);
+            self.touch(place);
+            for lane in lanes(mask) {
+                let at = usize::from(lane);
+                let old = self.registers[place][at];
+                let new = self.choose(predicate, lane, value[at], old);
+                self.registers[place][at] = self.builder.select(is_named, new, old);
+            }
+        }
+        Ok(())
+    }
+
+    /// Per number of an output, where a write with a relative index may go.
+    fn indexed_places(&mut self, dst: DstOperand) -> [Option<usize>; FILE] {
+        match &mut self.interface {
+            Interface::Vertex(outputs) => outputs
+                .indexed_places(dst.reg.kind, dst.write_mask.0)
+                .map(|place| place.map(|place| TEMPS + place)),
+            // Only `vs_3_0` has such a destination.
+            Interface::Pixel(_) => [None; FILE],
+        }
     }
 
     /// Where a write to `reg` goes; `None` for one that has no effect.

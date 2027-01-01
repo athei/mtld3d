@@ -12,7 +12,7 @@ use super::{
     write_passthrough_outputs,
 };
 use crate::dxso::{
-    ir::{DeclUsage, DstMods, DstOperand, RegKind, Register, WriteMask},
+    ir::{DeclUsage, DstMods, DstOperand, RegKind, Register, RelativeAddr, Swizzle, WriteMask},
     parser::parse,
 };
 
@@ -57,6 +57,7 @@ const fn dst(kind: RegKind, index: u16, mask: u8) -> DstOperand {
         write_mask: WriteMask(mask),
         mods: DstMods::empty(),
         shift_scale: 0,
+        rel_addr: None,
     }
 }
 
@@ -204,6 +205,19 @@ fn a_shared_output_register_is_staged_and_split_by_lane() {
     assert!(plan.writes_fog(dst(RegKind::TexcoordOut, 2, 0x8)));
     assert!(!plan.writes_fog(dst(RegKind::TexcoordOut, 2, 0x7)));
     assert!(!plan.writes_fog(dst(RegKind::TexcoordOut, 3, 0xF)));
+    // A relative index may name the register, whatever number it starts from.
+    let indexed = |mask| DstOperand {
+        rel_addr: Some(RelativeAddr {
+            reg: Register {
+                kind: RegKind::Loop,
+                index: 0,
+            },
+            swizzle: Swizzle::IDENTITY,
+        }),
+        ..dst(RegKind::TexcoordOut, 3, mask)
+    };
+    assert!(plan.writes_fog(indexed(0x8)));
+    assert!(!plan.writes_fog(indexed(0x7)));
 }
 
 #[test]

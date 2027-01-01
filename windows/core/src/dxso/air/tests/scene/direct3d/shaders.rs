@@ -311,7 +311,10 @@ pub fn showing(program: &DxsoProgram) -> Vec<Stage> {
         bodies
             .flatten()
             .filter_map(|instruction| instruction.dst)
-            .filter(|dst| (dst.reg.kind, dst.reg.index) == (kind, index))
+            .filter(|dst| {
+                // A relative index may name any output.
+                dst.reg.kind == kind && (dst.reg.index == index || dst.rel_addr.is_some())
+            })
             .flat_map(|dst| (0..4).filter(move |&lane| dst.write_mask.covers(lane)))
             .fold(0_u8, |all, lane| all | 1 << lane)
     };

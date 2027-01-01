@@ -146,9 +146,9 @@ impl WriteMask {
     }
 }
 
-/// Relative addressing operand (a0-style indexing).
+/// The register whose first swizzled lane a relative operand adds to its register number.
 ///
-/// Parsed but unsupported by the emitter, which rejects it at compile time.
+/// It is `a0` or `aL`; the emitters refuse any other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelativeAddr {
     pub reg: Register,
@@ -176,6 +176,10 @@ pub struct DstOperand {
     pub write_mask: WriteMask,
     pub mods: DstMods,
     pub shift_scale: i8,
+    /// Set for an output of `vs_3_0` written as `o[aL + N]`, where `reg` is `oN`.
+    ///
+    /// The parser refuses every other destination with relative addressing.
+    pub rel_addr: Option<RelativeAddr>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -744,9 +748,7 @@ pub enum DxsoError {
     UnknownOpcode(u16),
     /// Register type bits don't map to any known register kind.
     UnknownRegisterType(u32),
-    /// Relative-addressed destination operand.
-    ///
-    /// Only relative source reads (`c[a0+N]`) are modelled.
+    /// Relative-addressed destination operand other than an output of `vs_3_0`.
     UnsupportedRelativeAddressing,
     /// Declaration usage byte doesn't map to any known D3DDECLUSAGE.
     UnknownDeclUsage(u8),

@@ -25,10 +25,15 @@ const TYPE_INPUT: u32 = 1;
 const TYPE_CONST: u32 = 2;
 const TYPE_ADDR: u32 = 3;
 const TYPE_RASTOUT: u32 = 4;
+const TYPE_TEXCOORDOUT: u32 = 6;
 const TYPE_CONSTINT: u32 = 7;
 const TYPE_COLOROUT: u32 = 8;
 const TYPE_OUTPUT: u32 = 11;
 const TYPE_CONSTBOOL: u32 = 14;
+const TYPE_LOOP: u32 = 15;
+const TYPE_PREDICATE: u32 = 19;
+/// The bit of an operand token with a relative index.
+const RELATIVE: u32 = 1 << 13;
 
 const OP_NOP: u16 = 0;
 const OP_MOV: u16 = 1;
@@ -419,6 +424,71 @@ fn parse_sm_3_0_vs_with_named_output() {
         .expect("expected an Output dcl");
     assert_eq!(dcl, (DeclUsage::Position, 0, 0));
     assert_eq!(prog.instructions.len(), 1);
+}
+
+#[test]
+fn an_output_of_vs_3_0_takes_a_relative_index() {
+    // vs_3_0 { mov o[aL + 3].xy, c1; (p0) mov o[aL + 3].xy, c1; }
+    let indexed = dst_token(TYPE_TEXCOORDOUT, 3, 0b0011, false) | RELATIVE;
+    let counter = src_token(TYPE_LOOP, 0, SWIZ_IDENTITY, 0);
+    let constant = src_token(TYPE_CONST, 1, SWIZ_IDENTITY, 0);
+    let bc = [
+        VS3_HEADER,
+        opcode_token(OP_MOV, 3),
+        indexed,
+        counter,
+        constant,
+        opcode_token(OP_MOV, 4) | (1 << 28),
+        indexed,
+        counter,
+        src_token(TYPE_PREDICATE, 0, SWIZ_IDENTITY, 0),
+        constant,
+        END_TOKEN,
+    ];
+    let prog = parse(&bc).expect("vs_3_0 may index its outputs");
+    let [plain, predicated] = prog.instructions.as_slice() else {
+        panic!("two instructions, not {:?}", prog.instructions);
+    };
+    for inst in [plain, predicated] {
+        let dst = inst.dst.expect("mov has dst");
+        assert_eq!((dst.reg.kind, dst.reg.index), (RegKind::TexcoordOut, 3));
+        assert_eq!(dst.write_mask, WriteMask(0b0011));
+        let index = dst.rel_addr.expect("the index");
+        assert_eq!((index.reg.kind, index.reg.index), (RegKind::Loop, 0));
+        assert_eq!(inst.srcs.len(), 1);
+        assert_eq!(inst.srcs[0].reg.kind, RegKind::Const);
+    }
+    assert!(plain.predicate.is_none());
+    let predicate = predicated.predicate.expect("the predicate");
+    assert_eq!(predicate.reg.kind, RegKind::Predicate);
+
+    assert_eq!(parse(&bc[..3]).unwrap_err(), DxsoError::Truncated);
+}
+
+#[test]
+fn no_other_destination_takes_a_relative_index() {
+    for (header, kind) in [
+        (VS_HEADER, TYPE_TEXCOORDOUT),
+        (VS3_HEADER, TYPE_TEMP),
+        (VS3_HEADER, TYPE_RASTOUT),
+        (PS3_HEADER, TYPE_COLOROUT),
+        (PS3_HEADER, TYPE_TEXCOORDOUT),
+    ] {
+        let bc = [
+            header,
+            opcode_token(OP_MOV, 3),
+            dst_token(kind, 0, 0xF, false) | RELATIVE,
+            src_token(TYPE_LOOP, 0, SWIZ_IDENTITY, 0),
+            src_token(TYPE_CONST, 0, SWIZ_IDENTITY, 0),
+            END_TOKEN,
+        ];
+        let error = parse(&bc).expect_err("a destination without an index");
+        assert_eq!(
+            error,
+            DxsoError::UnsupportedRelativeAddressing,
+            "{header:x}, type {kind}"
+        );
+    }
 }
 
 #[test]
