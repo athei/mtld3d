@@ -113,6 +113,78 @@ fn a_software_device_takes_vertex_reads_past_c255_and_keeps_the_pixel_limits() {
     ));
 }
 
+/// The base of a relative read is no register the shader names, and no row a draw has to bind.
+#[test]
+fn a_hardware_device_takes_a_relative_base_past_c255() {
+    const RELATIVE: u32 = 1 << 13;
+    // mov r0, c[a0.x + 1648]; model 1 has no token for the index.
+    let read = [
+        0x0300_0001,
+        0x800f_0000,
+        0xa0e4_0670 | RELATIVE,
+        0xb000_0000,
+    ];
+    let m4x4 = [
+        0x0400_0014,
+        0x800f_0000,
+        0x90e4_0000,
+        0xa0e4_0670 | RELATIVE,
+        0xb000_0000,
+    ];
+    let named = |index: u32| [0x0200_0001, 0x800f_0001, 0xa0e4_0000 | index];
+    let parsed = |header: u32, code: &[&[u32]]| {
+        let tokens = [&[header], &code.concat()[..], &[0x0000_ffff]].concat();
+        parse_shader(&ShaderStage::Vertex, &tokens, hardware_rows())
+    };
+    for (header, code) in [
+        (0xfffe_0101, &[0x0000_0001, read[1], read[2]][..]),
+        (0xfffe_0200, &read[..]),
+        (0xfffe_0201, &read[..]),
+        (0xfffe_0300, &read[..]),
+        (0xfffe_0300, &m4x4[..]),
+    ] {
+        let shader = parsed(header, &[code]).expect("a base past the file");
+        assert!(shader.usage.contains(ShaderUsage::RELATIVE_CONST));
+        assert_eq!(shader.max_const_used, 0, "{header:#x}");
+        let shader = parsed(header, &[code, &named(255)]).expect("c255 beside it");
+        assert_eq!(shader.max_const_used, 256, "{header:#x}");
+        let Err(ShaderCreateError::ConstantRegisterLimit { violation, .. }) =
+            parsed(header, &[code, &named(256)])
+        else {
+            panic!("{header:#x}: c256 is past the file");
+        };
+        assert_eq!(violation.max_index, 256, "{header:#x}");
+    }
+}
+
+/// D3D9 has no relative constant in a pixel shader, so the limit of its base stays.
+#[test]
+fn a_pixel_shader_keeps_the_limit_of_a_relative_base() {
+    for (base, is_valid) in [(223, true), (224, false)] {
+        // ps_3_0: defi i0, 1, 0, 0, 0; loop aL, i0; mov r0, c[aL + base]; endloop
+        let tokens = [
+            0xffff_0300,
+            0x0500_0030,
+            0xf00f_0000,
+            1,
+            0,
+            0,
+            0,
+            0x0200_001b,
+            0xf0e4_0800,
+            0xf0e4_0000,
+            0x0300_0001,
+            0x800f_0000,
+            0xa0e4_2000 | base,
+            0xf000_0800,
+            0x0000_001d,
+            0x0000_ffff,
+        ];
+        let shader = parse_shader(&ShaderStage::Pixel, &tokens, hardware_rows());
+        assert_eq!(shader.is_ok(), is_valid, "c[aL + {base}]");
+    }
+}
+
 #[test]
 fn a_version_2_1_reject_names_the_2_x_profile() {
     // ps_2_x { mov r0, c32 }: c32 is one past the 32-entry ps_2_x float file.

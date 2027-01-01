@@ -123,7 +123,7 @@ pub fn compare_pixel(
     variant: VariantKey,
     inputs: &Inputs,
 ) -> Result<Comparison, AirError> {
-    let devices = Devices::of(program, true);
+    let devices = Devices::of(program, inputs, true);
     let air = draw_pixel_on(&devices, emitter, program, variant, inputs)?;
     let msl = air.clone();
     Ok(Comparison { air, msl })
@@ -146,7 +146,7 @@ pub fn draw_pixel(
     variant: VariantKey,
     inputs: &Inputs,
 ) -> Result<Pixels, AirError> {
-    let devices = Devices::of(program, false);
+    let devices = Devices::of(program, inputs, false);
     draw_pixel_on(&devices, emitter, program, variant, inputs)
 }
 
@@ -248,7 +248,7 @@ pub fn compare_vertex(
     key: (u16, u8, VsSamplerKinds),
     inputs: &Inputs,
 ) -> Result<Comparison, AirError> {
-    let devices = Devices::of(program, true);
+    let devices = Devices::of(program, inputs, true);
     let air = draw_vertex_on(&devices, emitter, (program, key), inputs)?;
     let msl = air.clone();
     Ok(Comparison { air, msl })
@@ -266,7 +266,7 @@ pub fn draw_vertex(
     let &VertexShader::Program(program, key) = shader else {
         panic!("fixed::draw_vertex draws the fixed-function pipeline");
     };
-    let devices = Devices::of(program, false);
+    let devices = Devices::of(program, inputs, false);
     draw_vertex_on(&devices, emitter, (program, key), inputs)
 }
 
@@ -301,7 +301,7 @@ fn draw_vertex_on(
 /// The outer list has one entry per coordinate.
 pub fn coordinates(program: &DxsoProgram, inputs: &Inputs, count: usize) -> Vec<Vec<[f32; 4]>> {
     let key = (u16::MAX, 0, VsSamplerKinds::default());
-    let devices = Devices::of(program, true);
+    let devices = Devices::of(program, inputs, true);
     let mut shown = varyings_of(&devices, program, key, inputs).unwrap_or_else(|reason| {
         println!("NOT DRAWN: {reason}");
         BTreeMap::new()
@@ -455,12 +455,12 @@ impl Devices {
     /// The devices that judge a shader, one that is `written` for its instructions or a random one.
     ///
     /// A vertex shader that names a constant past `c255` runs in software, where
-    /// D3D9 has such constants.
-    fn of(program: &DxsoProgram, is_written: bool) -> Self {
+    /// D3D9 has such constants, and so does one with more rows than `c0` to `c255`.
+    fn of(program: &DxsoProgram, inputs: &Inputs, is_written: bool) -> Self {
+        let named = program.max_float_register();
         let is_large = program.shader_type == ShaderType::Vertex
-            && program
-                .max_float_register()
-                .is_some_and(|index| u32::from(index) >= MAX_VERTEX_SHADER_CONST);
+            && (inputs.rows > MAX_VERTEX_SHADER_CONST
+                || named.is_some_and(|index| u32::from(index) >= MAX_VERTEX_SHADER_CONST));
         let rows = if is_large {
             MAX_SOFTWARE_VERTEX_SHADER_CONST
         } else {

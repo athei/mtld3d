@@ -221,6 +221,45 @@ fn rows_nobody_set_read_zero() {
     check_rows(&h, "four rows set", &set.collect::<Vec<_>>());
 }
 
+/// A base past the file of a hardware device: the sum is the register.
+#[test]
+fn a_base_outside_the_file_reads_the_row_of_the_sum() {
+    const FAR: u16 = 1648;
+    let mut code = VS_RELATIVE;
+    code[21] = 0xA0E4_2000 | u32::from(FAR);
+    let h = harness(D3DCREATE_HARDWARE_VERTEXPROCESSING);
+    let vs = h.create_vertex_shader(&code);
+    assert_eq!(h.set_vertex_shader(&vs), D3D_OK, "SetVertexShader");
+    fill(&h, 0, 9, GREEN);
+    let check = |state: &str, rows: &[(f32, u32)]| {
+        h.render_once(0xFF80_8080, |d| {
+            for (cell, (row, _)) in (0..).zip(rows) {
+                draw(d, cell, row - f32::from(FAR));
+            }
+        });
+        for (cell, (row, expected)) in (0..).zip(rows) {
+            let color = color_of(&h, cell);
+            assert_eq!(color, *expected, "{state}: c[{row}], not {expected:#08x}");
+        }
+    };
+    let outside = [
+        (-1.0, BLACK),
+        (256.0, BLACK),
+        (1648.0, BLACK),
+        (8191.0, BLACK),
+    ];
+    let with = |more: &[(f32, u32)]| [&outside[..], more].concat();
+    check(
+        "nine rows set",
+        &with(&[(0.0, GREEN), (8.0, GREEN), (9.0, BLACK), (255.0, BLACK)]),
+    );
+    fill(&h, 255, 1, RED);
+    check(
+        "c255 set",
+        &with(&[(8.0, GREEN), (9.0, BLACK), (255.0, RED)]),
+    );
+}
+
 /// A shader with a relative read in turns with one without, over new constants and a new pass.
 ///
 /// The number of rows a relative read may take changes between them, and a new
