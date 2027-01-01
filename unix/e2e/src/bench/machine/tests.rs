@@ -1,6 +1,7 @@
 //! Unit tests for the machine samples: which processes are foreign, the file, the busy rule.
 
 use super::*;
+use crate::test_dir::TestDir;
 
 /// The legs' Wine installs in the listing below.
 fn legs() -> Vec<PathBuf> {
@@ -95,8 +96,7 @@ fn a_round_is_busy_on_a_heavy_foreign_process_their_sum_or_a_throttling_kernel()
 
 #[test]
 fn a_directory_warns_for_each_busy_round_and_process() {
-    let root = std::env::temp_dir().join(format!("mtld3d-bench-machine-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = TestDir::new("bench-machine");
     let game = Sample::parse("load1 6.00\nforeign 97.3\ntop 97.3 4100 Some Game\n");
     keep(&root.join("cand").join("1"), "e2e", &game).unwrap();
     keep(
@@ -107,7 +107,6 @@ fn a_directory_warns_for_each_busy_round_and_process() {
     .unwrap();
     keep(&root.join("base").join("0"), "host", &game).unwrap();
     let found = warnings(&root, &["base", "cand"], 2);
-    let _ = fs::remove_dir_all(&root);
     let busy = "Some Game (pid 4100) at 97 % of a core";
     assert_eq!(
         found,

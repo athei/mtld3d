@@ -3,6 +3,7 @@
 use std::{
     fs,
     io::{BufRead, BufReader, Read, Write},
+    ops::Deref,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -12,17 +13,32 @@ use std::{
 };
 
 use super::{ExitKind, Loader, ProcessGroup, Watchdog, run, run_until};
+use crate::test_dir::TestDir;
 
 const DRIVER_HANG: &str = "Caused GPU Hang Error \
     (00000003:kIOAccelCommandBufferCallbackErrorHang)";
 
-/// A script in a fresh directory under the target dir, run as `sh <script>`.
-fn script(name: &str, body: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("mtld3d-e2e-run-{}-{name}", std::process::id()));
-    fs::create_dir_all(&dir).expect("temp dir");
+/// The path of a script and the directory of its own that holds it.
+struct Script {
+    path: PathBuf,
+    /// Only held: the directory goes with the script.
+    _dir: TestDir,
+}
+
+impl Deref for Script {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// A script in a fresh directory, run as `sh <script>`.
+fn script(name: &str, body: &str) -> Script {
+    let dir = TestDir::new(&format!("e2e-run-{name}"));
     let path = dir.join(format!("{name}.sh"));
     fs::write(&path, body).expect("script");
-    path
+    Script { path, _dir: dir }
 }
 
 fn run_script(path: &Path, timeout: Duration) -> (super::Exit, Duration, Vec<String>) {
@@ -353,7 +369,7 @@ fn a_descendant_holding_stderr_does_not_park_the_run() {
 fn observing_a_killed_leader_stops_a_descendant_missed_by_the_first_signal() {
     let path = script("missed-child", "sleep 30 &\necho ready\nwait\n");
     let mut child = Command::new("/bin/sh")
-        .arg(path)
+        .arg(&*path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -689,8 +705,9 @@ impl Faults {
 
 /// Collect a script whose group no signal reaches, so the kill leaves a process that does not exit.
 fn collect_unsignalable(name: &str, body: &str) -> (super::Exit, Vec<String>) {
+    let path = script(name, body);
     let child = Command::new("/bin/sh")
-        .arg(script(name, body))
+        .arg(&*path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -919,13 +936,6 @@ fn reader_spawn_failure_keeps_a_live_child_owned_until_fatal_exit() {
 fn check_fatal_cleanup(mode: &str) {
     let path = script(&format!("fatal-{mode}"), "");
     let directory = path.parent().expect("fixture directory");
-    for name in ["pid", "adoption", "ready", "go", "fault"] {
-        match fs::remove_file(directory.join(name)) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => panic!("reset fixture: {error}"),
-        }
-    }
     let started = Instant::now();
     let mut fixture = Command::new(std::env::current_exe().expect("test executable"))
         .args([
@@ -1286,9 +1296,9 @@ fn a_direct_loader_starts_the_executable_itself_with_its_arguments() {
     // An executable script, started with no loader in front of it: its first
     // argument is the first one the caller passed, not its own path.
     let path = script("direct", "#!/bin/sh\necho \"first=$1\"\nexit 3\n");
-    let mut permissions = fs::metadata(&path).expect("script metadata").permissions();
+    let mut permissions = fs::metadata(&*path).expect("script metadata").permissions();
     std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-    fs::set_permissions(&path, permissions).expect("make the script executable");
+    fs::set_permissions(&*path, permissions).expect("make the script executable");
     let mut lines = Vec::new();
     let exit = run(
         &Loader::Direct,

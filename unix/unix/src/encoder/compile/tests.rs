@@ -486,8 +486,7 @@ fn build(
 #[test]
 fn a_fallback_pipeline_is_cached_under_its_air_functions_counted_and_stored() {
     with_encoder(BackbufferContents::Preserved, |enc| {
-        let dir = std::env::temp_dir().join(format!("mtld3d-live-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("a directory");
+        let dir = crate::test_dir::TestDir::new("live");
         let path = dir.join("mtld3d_shaders.bin");
         enc.cache_path = Some(path.clone());
         let mut emitter = ShaderEmitter::new(ShaderLanguage::Air);
@@ -536,7 +535,6 @@ fn a_fallback_pipeline_is_cached_under_its_air_functions_counted_and_stored() {
         enc.install_pipeline(outcome);
 
         let loaded = mtld3d_core::shader_cache::load(&path);
-        std::fs::remove_dir_all(&dir).expect("the directory goes");
         let Ok(CacheLoad::Current(records)) = loaded else {
             panic!("a cache file of this version");
         };

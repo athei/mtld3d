@@ -17,6 +17,9 @@ mod scheduling;
 mod shader_build;
 mod shader_prewarm;
 mod shader_programs;
+#[cfg(test)]
+#[path = "../../shared/src/test_dir.rs"]
+mod test_dir;
 
 pub use metal::{
     f64_to_u32_saturating, retain_attached_view, run_on_main_thread, run_on_main_thread_async,

@@ -105,6 +105,9 @@ pub mod streams;
 pub mod stretch_rect;
 pub mod surface_lock;
 pub mod tagged;
+#[cfg(all(test, feature = "disk-cache"))]
+#[path = "../../../unix/shared/src/test_dir.rs"]
+mod test_dir;
 pub mod texture_flags;
 pub mod texture_staging;
 pub mod texture_versions;

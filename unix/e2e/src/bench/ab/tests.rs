@@ -1,6 +1,7 @@
 //! Unit tests for the A/B run order and the checks made after each run.
 
 use super::*;
+use crate::test_dir::TestDir;
 
 fn spec(stamp: &str) -> LegSpec {
     LegSpec {
@@ -199,28 +200,30 @@ fn progress_shows_the_median_frame_when_there_is_one() {
     assert_eq!(progress(path, &file("")), "b: no frame.p50");
 }
 
-/// A fake Wine tree in a temporary directory: a `wine` that prints `version`, and a `wineserver`.
-fn fake_wine(tag: &str, version: &str, server: &str) -> LegSpec {
+/// A leg with a fake Wine tree: a `wine` that prints `version`, and a `wineserver`.
+///
+/// The tree goes with the directory.
+fn fake_wine(version: &str, server: &str) -> (TestDir, LegSpec) {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("mtld3d-bench-ab-{}-{tag}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("bench-ab");
     let wine = dir.join("wine");
     fs::write(&wine, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
     fs::set_permissions(&wine, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(dir.join("wineserver"), server).unwrap();
-    LegSpec {
+    let leg = LegSpec {
         wine,
         prefix: dir.join("prefix"),
         stamp: "v1".to_owned(),
         config: None,
         dlls: None,
-    }
+    };
+    (dir, leg)
 }
 
 #[test]
 fn both_legs_have_to_run_one_wine() {
-    let base = fake_wine("base", "wine-10.0", "server-a");
-    let same = fake_wine("same", "wine-10.0", "server-a");
+    let (_base_dir, base) = fake_wine("wine-10.0", "server-a");
+    let (_same_dir, same) = fake_wine("wine-10.0", "server-a");
     assert_eq!(
         check_wine(&base, &same).unwrap(),
         "wine-10.0, a wineserver per prefix, the same binary"
@@ -237,20 +240,16 @@ fn both_legs_have_to_run_one_wine() {
         "wine-10.0, one Wine tree and one prefix, so one wineserver"
     );
 
-    let other_version = fake_wine("version", "wine-9.0", "server-a");
+    let (_version_dir, other_version) = fake_wine("wine-9.0", "server-a");
     let reason = check_wine(&base, &other_version).unwrap_err();
     assert!(
         reason.contains("different Wines: base wine-10.0"),
         "{reason}"
     );
 
-    let other_server = fake_wine("server", "wine-10.0", "server-b");
+    let (_server_dir, other_server) = fake_wine("wine-10.0", "server-b");
     let reason = check_wine(&base, &other_server).unwrap_err();
     assert!(reason.contains("different wineservers"), "{reason}");
-
-    for spec in [base, same, other_version, other_server] {
-        let _ = fs::remove_dir_all(spec.wine.parent().unwrap());
-    }
 }
 
 #[test]
@@ -272,22 +271,22 @@ fn the_host_benchmark_writes_into_the_round_and_reads_every_corpus() {
     assert_eq!(host_args(Path::new("/d"), &[]), ["--metrics", "/d"]);
 }
 
-/// A fake `emit_corpus` in a temporary directory running `script` with its arguments.
-fn fake_host(tag: &str, script: &str) -> (PathBuf, PathBuf) {
+/// A fake `emit_corpus` running `script` with its arguments, and a round directory.
+///
+/// Both are in the directory and go with it.
+fn fake_host(script: &str) -> (TestDir, PathBuf, PathBuf) {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = std::env::temp_dir().join(format!("mtld3d-bench-host-{}-{tag}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("bench-host");
     let exe = dir.join("emit_corpus");
     fs::write(&exe, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
-    (exe, dir.join("round"))
+    let round = dir.join("round");
+    (dir, exe, round)
 }
 
 #[test]
 fn a_host_run_reads_back_the_files_it_wrote() {
-    let (exe, round) = fake_host(
-        "ok",
+    let (_dir, exe, round) = fake_host(
         "[ \"$1\" = --metrics ] || exit 3\necho timing\n\
          printf 'meta host_emit_x kind host\\nmeta host_emit_x layer v1\\n\
          metric host_emit_x emit.us_per_shader 3.5 us lower time\\n' > \"$2/bench-host_emit_x.metrics\"",
@@ -298,32 +297,27 @@ fn a_host_run_reads_back_the_files_it_wrote() {
     assert!(check_stamp(&written[0].0, &written[0].1, &spec("v1")).is_ok());
     let log = fs::read_to_string(round.join(HOST_LOG)).unwrap();
     assert_eq!(log, "timing\n");
-    let _ = fs::remove_dir_all(exe.parent().unwrap());
 }
 
 #[test]
 fn a_host_run_that_fails_hangs_or_writes_nothing_is_an_error() {
-    let (exe, round) = fake_host("fail", "echo 'emit failed' >&2\nexit 1");
+    let (_dir, exe, round) = fake_host("echo 'emit failed' >&2\nexit 1");
     let reason = run_host(&exe, &[], &round, Duration::from_secs(10)).unwrap_err();
     assert!(reason.contains("ended with"), "{reason}");
     assert!(reason.contains("emit failed"), "{reason}");
-    let _ = fs::remove_dir_all(exe.parent().unwrap());
 
-    let (exe, round) = fake_host("silent", "exit 0");
+    let (_dir, exe, round) = fake_host("exit 0");
     let reason = run_host(&exe, &[], &round, Duration::from_secs(10)).unwrap_err();
     assert!(reason.contains("wrote no bench-<name>.metrics"), "{reason}");
-    let _ = fs::remove_dir_all(exe.parent().unwrap());
 
-    let (exe, round) = fake_host("hang", "exec sleep 30");
+    let (_dir, exe, round) = fake_host("exec sleep 30");
     let reason = run_host(&exe, &[], &round, Duration::from_millis(200)).unwrap_err();
     assert!(reason.contains("ran longer than"), "{reason}");
-    let _ = fs::remove_dir_all(exe.parent().unwrap());
 }
 
 #[test]
 fn every_run_directory_links_the_one_staged_corpus() {
-    let root = std::env::temp_dir().join(format!("mtld3d-bench-corpus-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
+    let root = TestDir::new("bench-corpus");
     let staged = root.join("corpus");
     fs::create_dir_all(staged.join("game")).unwrap();
     fs::write(staged.join("game").join("mtld3d_shaders.bin"), b"cache").unwrap();
@@ -343,7 +337,6 @@ fn every_run_directory_links_the_one_staged_corpus() {
         reason.contains("is not a link to the staged caches"),
         "{reason}"
     );
-    let _ = fs::remove_dir_all(&root);
 }
 
 fn images(layer: &str, unix: &str) -> Images {
@@ -415,13 +408,9 @@ fn the_timed_rounds_record_the_benchmarks_and_each_legs_images() {
     assert_eq!(fresh.images(&Leg::Base), None);
 }
 
-/// A layer directory in a temporary directory holding `files`, each a path and its contents.
-fn layer_dir(tag: &str, files: &[(&str, &str)]) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "mtld3d-bench-ab-layers-{}-{tag}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
+/// A layer directory holding `files`, each a path and its contents.
+fn layer_dir(files: &[(&str, &str)]) -> TestDir {
+    let dir = TestDir::new("bench-ab-layers");
     for (file, contents) in files {
         let path = dir.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -435,28 +424,20 @@ const ARM64X_D3D9: &str = "aarch64-windows/d3d9.dll";
 
 #[test]
 fn a_layer_directory_needs_a_d3d9_dll_and_a_mtld3d_so() {
-    let no_unix = layer_dir("no-unix", &[(I686_D3D9, "pe-a")]);
+    let no_unix = layer_dir(&[(I686_D3D9, "pe-a")]);
     let reason = LayerFiles::read(&no_unix).unwrap_err();
     assert!(reason.contains("aarch64-unix/mtld3d.so"), "{reason}");
-    let no_layer = layer_dir("no-layer", &[(LAYER_UNIX, "so-a")]);
+    let no_layer = layer_dir(&[(LAYER_UNIX, "so-a")]);
     let reason = LayerFiles::read(&no_layer).unwrap_err();
     assert!(reason.contains("holds no layer"), "{reason}");
-    for dir in [no_unix, no_layer] {
-        let _ = fs::remove_dir_all(dir);
-    }
 }
 
 #[test]
 fn each_leg_has_to_load_the_layer_its_directory_holds() {
-    let read = |tag, files: &[(&str, &str)]| {
-        let dir = layer_dir(tag, files);
-        let layer = LayerFiles::read(&dir).unwrap();
-        let _ = fs::remove_dir_all(dir);
-        layer
-    };
-    let base = read("route-base", &[(I686_D3D9, "pe-a"), (LAYER_UNIX, "so-a")]);
-    let alike = read("route-alike", &[(I686_D3D9, "pe-a"), (LAYER_UNIX, "so-a")]);
-    let other = read("route-other", &[(I686_D3D9, "pe-b"), (LAYER_UNIX, "so-b")]);
+    let read = |files: &[(&str, &str)]| LayerFiles::read(&layer_dir(files)).unwrap();
+    let base = read(&[(I686_D3D9, "pe-a"), (LAYER_UNIX, "so-a")]);
+    let alike = read(&[(I686_D3D9, "pe-a"), (LAYER_UNIX, "so-a")]);
+    let other = read(&[(I686_D3D9, "pe-b"), (LAYER_UNIX, "so-b")]);
     let same_images = (images("B", "U"), images("B", "U"));
     let two_images = (images("B", "U1"), images("C", "U2"));
     assert!(check_routing("i686", &base, &alike, &same_images.0, &same_images.1).is_ok());
@@ -493,24 +474,21 @@ fn each_leg_has_to_load_the_layer_its_directory_holds() {
 
 #[test]
 fn only_the_d3d9_dll_of_the_benchmark_binarys_arch_counts() {
-    let read = |tag, i686: &str, arm64x: &str| {
+    let read = |i686: &str, arm64x: &str| {
         let files = [(I686_D3D9, i686), (ARM64X_D3D9, arm64x), (LAYER_UNIX, "so")];
-        let dir = layer_dir(tag, &files);
-        let layer = LayerFiles::read(&dir).unwrap();
-        let _ = fs::remove_dir_all(dir);
-        layer
+        LayerFiles::read(&layer_dir(&files)).unwrap()
     };
     // An ARM64X run whose two trees built different i686 pairs but one ARM64X pair.
-    let base = read("arch-base", "i686-a", "arm64x");
-    let cand = read("arch-cand", "i686-b", "arm64x");
+    let base = read("i686-a", "arm64x");
+    let cand = read("i686-b", "arm64x");
     let one = images("X", "U");
     assert!(check_routing("x86_64", &base, &cand, &one, &one).is_ok());
     // The same directories under the i686 binary: two builds, so two images.
     let reason = check_routing("i686", &base, &cand, &one, &one).unwrap_err();
     assert!(reason.contains("two different d3d9.dll"), "{reason}");
     // The other way round: one i686 pair, two ARM64X pairs.
-    let base = read("arch-base2", "i686", "arm64x-a");
-    let cand = read("arch-cand2", "i686", "arm64x-b");
+    let base = read("i686", "arm64x-a");
+    let cand = read("i686", "arm64x-b");
     assert!(check_routing("i686", &base, &cand, &one, &one).is_ok());
     let reason = check_routing("x86_64", &base, &cand, &one, &one).unwrap_err();
     assert!(reason.contains("two different d3d9.dll"), "{reason}");
@@ -666,8 +644,7 @@ fn benchmark_environment_fixture() {
 
 #[test]
 fn a_leg_with_a_layer_directory_gives_it_to_its_processes_as_winedllpath() {
-    let dir = std::env::temp_dir().join(format!("mtld3d-bench-ab-dllpath-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("bench-ab-dllpath");
     let script = dir.join("dllpath.sh");
     fs::write(&script, "printf '%s: test\\n' \"${WINEDLLPATH-unset}\"\n").unwrap();
     let inherited = std::env::var("WINEDLLPATH").unwrap_or_else(|_| "unset".to_owned());
@@ -680,7 +657,6 @@ fn a_leg_with_a_layer_directory_gives_it_to_its_processes_as_winedllpath() {
     leg.dlls = Some(PathBuf::from("/tree/layers/base"));
     let mut launcher = leg_launcher(&leg, &script, Some(&dir), timeout, "info").unwrap();
     assert_eq!(launcher.list().unwrap(), ["/tree/layers/base"]);
-    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -711,8 +687,7 @@ fn invalid_calibration_rejects_metrics_even_when_reported_at_shutdown() {
 
 #[test]
 fn round_scan_checks_child_and_retained_failed_process_logs() {
-    let dir = std::env::temp_dir().join(format!("mtld3d-bench-invalid-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("bench-invalid");
     let metrics = dir.join("bench-b.metrics");
     fs::write(&metrics, "metric b frame.p50 1 ms lower time\n").unwrap();
     for name in [
@@ -731,5 +706,4 @@ fn round_scan_checks_child_and_retained_failed_process_logs() {
         fs::remove_file(log).unwrap();
     }
     assert!(check_measurement_logs(&dir).is_ok());
-    fs::remove_dir_all(dir).unwrap();
 }

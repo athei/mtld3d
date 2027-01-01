@@ -10,6 +10,7 @@ use super::{
     RELEASE, RESIZE, SPINDUMP_LIMIT, group_members, is_deadlock, open_layer_logs, refused_target,
     spindump, spindump_targets, spindump_turn, title, without_refused,
 };
+use crate::test_dir::TestDir;
 
 /// The deadlock as `spindump` showed it on a CI machine, cut down to the threads in it.
 ///
@@ -183,10 +184,10 @@ fn spindump_is_not_repeated_without_time_for_it() {
 
 #[test]
 fn a_second_spindump_gets_no_turn_until_the_first_is_over() {
-    let path = std::env::temp_dir().join(format!("mtld3d-e2e-turn-{}", std::process::id()));
+    let dir = TestDir::new("e2e-turn");
+    let path = dir.join("lock");
     let first = spindump_turn(&path).expect("nobody has the turn");
     assert!(spindump_turn(&path).is_err());
     drop(first);
     assert!(spindump_turn(&path).is_ok());
-    std::fs::remove_file(path).expect("the lock file is there");
 }
