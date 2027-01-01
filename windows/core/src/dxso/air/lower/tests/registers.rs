@@ -1,5 +1,7 @@
 //! The predicate, the relative constants, the outputs and what a register holds before a write.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use super::{
     program::{
         ADD, CMP, DP4, Dst, GREATER, MAD, MOV, MOVA, MUL, NOT, P0, SETP, TEXKILL, VFACE, VPOS, a,
@@ -223,12 +225,15 @@ fn a_register_past_the_hardware_file_makes_the_file_larger() {
         ("a matrix up to c255", matrix(252), 255.0),
         ("a matrix up to c256", matrix(253), 500.0),
     ] {
-        // The validator has no text for a read past the file, and takes a definition there.
-        let is_refused = row > 255.0 && !name.starts_with("def");
-        refused(is_refused.then_some(""), || {
-            let [first, ..] = returned(name, &far_read(start), &inputs);
-            assert!(is_close(first, row), "{name}: row {first}, not {row}");
-        });
+        let [first, ..] = returned(name, &far_read(start), &inputs);
+        assert!(is_close(first, row), "{name}: row {first}, not {row}");
+    }
+}
+
+/// Go on behind a part of a test that fails, and add its name to `failed`.
+fn attempt(failed: &mut Vec<String>, name: &str, part: impl FnOnce()) {
+    if catch_unwind(AssertUnwindSafe(part)).is_err() {
+        failed.push(name.to_owned());
     }
 }
 
@@ -242,6 +247,7 @@ fn every_row_of_the_software_file_has_a_register() {
     }
     inputs.set(0, [400.0; 4]);
     let start = vertex_with_position().declare(DeclUsage::Texcoord, 0, o(1).all());
+    let mut failed = Vec::new();
     // With the index of 400 the sum has another type than the named constant.
     let named = ROWS.map(|row| (row.into(), false, f32::from(row)));
     let indexed = [(2048 - 400, true, 2048.0), (6144 - 400, true, 6144.0)];
@@ -262,7 +268,7 @@ fn every_row_of_the_software_file_has_a_register() {
                 .op(MOVA, a(0).all(), &[c(0).lane(0)])
                 .op(MOV, o(1).all(), &[source]);
         let name = format!("c{index}, indexed: {is_indexed}");
-        refused("", || {
+        attempt(&mut failed, &name, || {
             let result = returned(&name, &program, &inputs);
             assert_close(&name, result, [expected, 0.5, 0.25, 1.0]);
         });
@@ -277,10 +283,11 @@ fn every_row_of_the_software_file_has_a_register() {
     inputs.set_attribute(1, [1.0, 2.0, 3.0, 4.0]);
     let operands = [v(1).read(), c(2046).read()];
     let program = start.op(program::M4X4, o(1).all(), &operands);
-    refused("", || {
+    attempt(&mut failed, "a matrix", || {
         let result = returned("a matrix", &program, &inputs);
         assert_close("a matrix", result, [2.0, 4.0, 6.0, 8.0]);
     });
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// The MSL emitter clamps the index only next to definitions, and so does this one.

@@ -9,10 +9,11 @@ use std::{
 };
 
 use mtld3d_types::{
-    D3DCLEAR_TARGET, D3DCMP_ALWAYS, D3DCREATE_HARDWARE_VERTEXPROCESSING, D3DCULL_NONE, D3DDECL_END,
-    D3DDECLMETHOD_DEFAULT, D3DDECLTYPE_FLOAT4, D3DDECLUSAGE_POSITION, D3DDEVTYPE_HAL,
-    D3DFMT_A8R8G8B8, D3DFMT_A32B32G32R32F, D3DFMT_D24S8, D3DLOCK_READONLY, D3DLOCKED_BOX,
-    D3DLOCKED_RECT, D3DMULTISAMPLE_4_SAMPLES, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM,
+    D3DCLEAR_TARGET, D3DCMP_ALWAYS, D3DCREATE_HARDWARE_VERTEXPROCESSING,
+    D3DCREATE_SOFTWARE_VERTEXPROCESSING, D3DCULL_NONE, D3DDECL_END, D3DDECLMETHOD_DEFAULT,
+    D3DDECLTYPE_FLOAT4, D3DDECLUSAGE_POSITION, D3DDEVTYPE_HAL, D3DFMT_A8R8G8B8,
+    D3DFMT_A32B32G32R32F, D3DFMT_D24S8, D3DLOCK_READONLY, D3DLOCKED_BOX, D3DLOCKED_RECT,
+    D3DMULTISAMPLE_4_SAMPLES, D3DPOOL_DEFAULT, D3DPOOL_MANAGED, D3DPOOL_SYSTEMMEM,
     D3DPRESENT_PARAMETERS, D3DPT_POINTLIST, D3DPT_TRIANGLELIST, D3DRS_ALPHABLENDENABLE,
     D3DRS_CULLMODE, D3DRS_POINTSIZE, D3DRS_POINTSIZE_MAX, D3DRS_POINTSIZE_MIN,
     D3DRS_SCISSORTESTENABLE, D3DRS_ZENABLE, D3DRS_ZFUNC, D3DSAMP_ADDRESSU, D3DSAMP_ADDRESSV,
@@ -22,7 +23,7 @@ use mtld3d_types::{
     D3DUSAGE_RENDERTARGET, D3DVERTEXELEMENT9, D3DVERTEXTEXTURESAMPLER0, D3DVIEWPORT9,
     IDirect3D9Vtbl, IDirect3DCubeTexture9Vtbl, IDirect3DDevice9Vtbl, IDirect3DShaderValidator9Vtbl,
     IDirect3DStateBlock9Vtbl, IDirect3DSurface9Vtbl, IDirect3DTexture9Vtbl,
-    IDirect3DVolumeTexture9Vtbl,
+    IDirect3DVolumeTexture9Vtbl, MAX_VERTEX_SHADER_CONST,
 };
 
 use super::super::{
@@ -223,6 +224,10 @@ pub struct Device {
     copy: Surface,
     /// Width and height of the targets.
     side: usize,
+    /// The float constants of a vertex shader.
+    ///
+    /// Only a device that runs the vertex shaders in software has more than 256.
+    rows: u32,
     /// Outlives the device, whose fields are dropped first.
     _window: Window,
 }
@@ -253,16 +258,22 @@ impl Drop for Window {
 
 impl Device {
     /// The hardware device, which is WARP where there is no GPU.
-    pub fn warp(side: usize) -> Self {
-        Self::new("WARP", D3DDEVTYPE_HAL, side).unwrap_or_else(|error| panic!("no device: {error}"))
+    pub fn warp(side: usize, rows: u32) -> Self {
+        let device = Self::new("WARP", D3DDEVTYPE_HAL, side, rows);
+        device.unwrap_or_else(|error| panic!("no device with {rows} constants: {error}"))
     }
 
     /// The reference rasterizer; `Err` with the reason where the Windows has none.
-    pub fn reference(side: usize) -> Result<Self, String> {
-        Self::new("REF", REFERENCE, side)
+    pub fn reference(side: usize, rows: u32) -> Result<Self, String> {
+        Self::new("REF", REFERENCE, side, rows)
     }
 
-    fn new(name: &'static str, kind: u32, size: usize) -> Result<Self, String> {
+    fn new(name: &'static str, kind: u32, size: usize, rows: u32) -> Result<Self, String> {
+        let processing = if rows > MAX_VERTEX_SHADER_CONST {
+            D3DCREATE_SOFTWARE_VERTEXPROCESSING
+        } else {
+            D3DCREATE_HARDWARE_VERTEXPROCESSING
+        };
         let create = exported(c"Direct3DCreate9").ok_or("no d3d9.dll")?;
         // SAFETY: the export has this signature.
         let create = unsafe {
@@ -298,7 +309,7 @@ impl Device {
             0,
             kind,
             window.0,
-            D3DCREATE_HARDWARE_VERTEXPROCESSING | PRESERVE_FPU,
+            processing | PRESERVE_FPU,
             (&raw mut parameters).cast(),
             &raw mut device,
         );
@@ -314,6 +325,7 @@ impl Device {
             targets,
             copy,
             side: size,
+            rows,
             _window: window,
         };
         device.set_states()?;
@@ -628,10 +640,11 @@ impl Device {
     }
 
     fn set_constants(&self, inputs: &Inputs) -> Result<(), String> {
-        const FLOATS: i32 = 256;
         const PIXEL_FLOATS: u32 = 224;
         let device = &self.functions;
-        let floats = (0..FLOATS).map(|index| inputs.constant(index).expect("a constant"));
+        // The rows behind the ones of the scene are open in the interpreter.
+        let floats =
+            (0..self.rows.cast_signed()).map(|index| inputs.constant(index).unwrap_or_default());
         let floats: Vec<_> = floats.collect();
         let floats = floats.as_flattened().as_ptr();
         let ints = inputs.ints.as_flattened().as_ptr();
@@ -639,13 +652,7 @@ impl Device {
             std::array::from_fn(|index| i32::from(inputs.bools & (1 << index) != 0));
         let bools = bools.as_ptr();
         let codes = [
-            call!(
-                device,
-                set_vertex_shader_constant_f,
-                0,
-                floats,
-                FLOATS.unsigned_abs()
-            ),
+            call!(device, set_vertex_shader_constant_f, 0, floats, self.rows),
             call!(device, set_vertex_shader_constant_i, 0, ints, 16),
             call!(device, set_vertex_shader_constant_b, 0, bools, 16),
             call!(device, set_pixel_shader_constant_f, 0, floats, PIXEL_FLOATS),
@@ -674,10 +681,15 @@ impl Device {
     }
 
     /// Bind the textures of the slots; they are released after the draw.
+    ///
+    /// Vertex shaders in software take only textures of another pool, so there
+    /// the vertex slots stay empty.
     fn bind(&self, images: &[Option<Image>; SLOTS]) -> Result<Vec<(Image, Shader)>, String> {
         let mut textures: Vec<(Image, Shader)> = Vec::new();
+        let is_software = self.rows > MAX_VERTEX_SHADER_CONST;
         for (slot, &image) in slots().zip(images.iter().chain(images)) {
-            let Some(image) = image else {
+            let is_empty = is_software && slot >= D3DVERTEXTEXTURESAMPLER0;
+            let Some(image) = image.filter(|_| !is_empty) else {
                 continue;
             };
             let at = textures.iter().position(|(other, _)| *other == image);

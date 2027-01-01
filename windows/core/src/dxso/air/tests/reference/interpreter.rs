@@ -497,7 +497,7 @@ impl<'a> Machine<'a> {
             return *defined;
         }
         let is_open = self.rules.options.contains(Options::EXCEPTIONS);
-        if is_open && !(0..FILES[0]).contains(&index) {
+        if is_open && !(0..self.shader.file).contains(&index) {
             // See `constant-outside-the-file`.
             return [Number::UNKNOWN; 4];
         }
