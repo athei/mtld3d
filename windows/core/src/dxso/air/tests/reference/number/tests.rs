@@ -82,8 +82,10 @@ fn a_bound_holds_the_result_in_single_precision() {
     for x in OPERANDS {
         for y in OPERANDS {
             let [p, q] = [x, y].map(Number::from);
+            let product = x * y;
             let chains = [
                 ("x * y + x", p * q + p, x.mul_add(y, x)),
+                ("x * y + x, rounded twice", p * q + p, product + x),
                 ("x / y - y", p / q - q, x / y - y),
                 ("the root of x * y", (p * q).sqrt(), (x * y).sqrt()),
                 ("exp2(x) * y", p.exp2() * q, x.exp2() * y),
