@@ -11,7 +11,7 @@ use super::{
     scene::Random,
     *,
 };
-use crate::dxso::{DeclUsage, TextureType, VariantFlags, parse};
+use crate::dxso::{DeclUsage, DxsoError, TextureType, VariantFlags, parse};
 
 fn refusal(program: &Program) -> Option<AirError> {
     let mut emitter = Emitter::new();
@@ -22,6 +22,39 @@ fn refusal(program: &Program) -> Option<AirError> {
     } else {
         emitter.pixel(&program, VariantKey::default()).err()
     }
+}
+
+/// A subroutine has a label, whatever register with a number a token names instead.
+///
+/// The constants past `c2047` have numbers no label has. The parser refuses
+/// them, so no emitter looks one up, also not for the writes of a loop.
+#[test]
+fn a_call_names_a_label() {
+    let condition = boolean(0).read();
+    let in_a_loop = |opcode: u32, sources: &[Src]| {
+        Program::vertex(3)
+            .bare(LOOP, &[AL.read(), int(0).read()])
+            .bare(opcode, sources)
+            .bare(ENDLOOP, &[])
+            .bare(RET, &[])
+    };
+    for name in [label(1), c(1), c(2048), c(4096), c(8191), r(1)] {
+        let named = name.read();
+        let is_label = named.reads(label(1));
+        let expected = (!is_label).then_some(DxsoError::InvalidLabel);
+        for program in [
+            in_a_loop(CALL, &[named]),
+            in_a_loop(CALLNZ, &[named, condition]),
+            in_a_loop(CALL, &[label(1).read()]).bare(LABEL, &[named]),
+        ] {
+            assert_eq!(parse(&program.tokens()).err(), expected);
+        }
+    }
+    let program = in_a_loop(CALL, &[]);
+    assert_eq!(
+        parse(&program.tokens()).err(),
+        Some(DxsoError::InvalidLabel)
+    );
 }
 
 /// The stage has places for sixteen registers that several semantics share.
@@ -386,10 +419,6 @@ fn blocks_that_do_not_match_are_errors() {
             NOT_RELATIVE,
         ),
         (shader().bare(IF, &[]), "an instruction without an operand"),
-        (
-            shader().bare(CALL, &[]),
-            "an instruction without an operand",
-        ),
         (
             shader().bare(CALL, &[first]),
             "a call of a subroutine that is not there",

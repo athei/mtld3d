@@ -747,8 +747,10 @@ pub enum DxsoError {
     UnknownOpcode(u16),
     /// Register type bits don't map to any known register kind.
     UnknownRegisterType(u32),
-    /// Relative-addressed destination operand other than an output of `vs_3_0`.
+    /// Relative-addressed destination operand other than an output of `vs_3_0` by `a0` or `aL`.
     UnsupportedRelativeAddressing,
+    /// A `label`, `call` or `callnz` whose first operand is no label register.
+    InvalidLabel,
     /// Declaration usage byte doesn't map to any known D3DDECLUSAGE.
     UnknownDeclUsage(u8),
 }

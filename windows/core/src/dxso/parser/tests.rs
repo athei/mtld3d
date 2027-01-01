@@ -533,6 +533,31 @@ fn no_other_destination_takes_a_relative_index() {
     }
 }
 
+/// An index that is neither `a0` nor `aL` has no meaning to an emitter.
+#[test]
+fn an_output_takes_no_index_from_another_register() {
+    for (kind, is_taken) in [
+        (TYPE_LOOP, true),
+        (TYPE_ADDR, true),
+        (TYPE_TEMP, false),
+        (TYPE_CONST, false),
+        (TYPE_CONSTINT, false),
+        (11, false),
+    ] {
+        let bc = [
+            VS3_HEADER,
+            opcode_token(OP_MOV, 3),
+            dst_token(TYPE_TEXCOORDOUT, 1, 0xF, false) | RELATIVE,
+            src_token(kind, 0, 0x00, 0),
+            src_token(TYPE_CONST, 0, SWIZ_IDENTITY, 0),
+            END_TOKEN,
+        ];
+        let error = parse(&bc).err();
+        let expected = (!is_taken).then_some(DxsoError::UnsupportedRelativeAddressing);
+        assert_eq!(error, expected, "type {kind}");
+    }
+}
+
 #[test]
 fn accept_call_in_sm3() {
     // `call sN` parses as a regular instruction. The src is a

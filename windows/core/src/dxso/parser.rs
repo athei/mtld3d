@@ -213,6 +213,9 @@ pub fn parse(bytecode: &[u32]) -> Result<DxsoProgram, DxsoError> {
                 // `label` is SM3-only, so SM1 relative semantics never apply.
                 let (label_src, consumed) = decode_src(bytecode, pos, false)?;
                 pos += consumed;
+                if label_src.reg.kind != RegKind::Label {
+                    return Err(DxsoError::InvalidLabel);
+                }
                 let label_id = u32::from(label_src.reg.index);
                 subroutines.entry(label_id).or_default();
                 current_label = Some(label_id);
@@ -290,6 +293,14 @@ pub fn parse(bytecode: &[u32]) -> Result<DxsoProgram, DxsoError> {
                     remaining = remaining
                         .checked_sub(consumed)
                         .ok_or(DxsoError::Truncated)?;
+                }
+
+                if matches!(opcode, Opcode::Call | Opcode::CallNz)
+                    && srcs
+                        .first()
+                        .is_none_or(|label| label.reg.kind != RegKind::Label)
+                {
+                    return Err(DxsoError::InvalidLabel);
                 }
 
                 let mut flags = InstrFlags::empty();
@@ -378,7 +389,8 @@ const fn decode_reg_type(full: u32) -> Result<RegKind, DxsoError> {
 /// Decode a destination token and, for an indexed output, the token of its index.
 ///
 /// Only `vs_3_0` has destinations with relative addressing, its outputs, which
-/// `has_indexed_outputs` says.
+/// `has_indexed_outputs` says. The index is `aL`; `a0` is taken too, as it is
+/// for a constant.
 fn decode_dst(
     bc: &[u32],
     pos: usize,
@@ -389,7 +401,11 @@ fn decode_dst(
     let (rel_addr, consumed) = if tok & (1 << 13) == 0 {
         (None, 1)
     } else if has_indexed_outputs && reg.kind == RegKind::TexcoordOut {
-        (Some(decode_relative(bc, pos + 1)?), 2)
+        let index = decode_relative(bc, pos + 1)?;
+        if !matches!(index.reg.kind, RegKind::Addr | RegKind::Loop) {
+            return Err(DxsoError::UnsupportedRelativeAddressing);
+        }
+        (Some(index), 2)
     } else {
         return Err(DxsoError::UnsupportedRelativeAddressing);
     };

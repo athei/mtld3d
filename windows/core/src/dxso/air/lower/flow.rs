@@ -36,7 +36,9 @@ const MAX_ROUNDS: i32 = 255;
 /// The longest shader has 32768. The limit stops calls of calls that would
 /// expand to an endless one.
 const MAX_STEPS: u32 = 1 << 20;
-/// Words with a bit per label; an operand token names one of 2048.
+/// Words with a bit per label.
+///
+/// The parser takes no other register for one, and a token names 2048 of a kind.
 const LABEL_WORDS: usize = 2048 / 64;
 
 const NOT_CLOSED: AirError = AirError::Unsupported("a block without its end");

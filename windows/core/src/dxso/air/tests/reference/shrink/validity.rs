@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::dxso::{
     DxsoProgram, RegKind, ShaderType,
-    ir::{InstrFlags, Instruction, Register, SrcOperand},
+    ir::{InstrFlags, Instruction, Register, RelativeAddr, SrcOperand},
     opcode::Opcode,
 };
 
@@ -98,15 +98,21 @@ impl Written<'_> {
         program.shader_type == ShaderType::Pixel && program.major == 1 && program.minor < 4
     }
 
-    fn may_read(&self, operand: &SrcOperand) -> bool {
-        let lanes = |lanes: [u8; 4]| lanes.iter().fold(0, |mask, lane| mask | (1 << lane));
-        let reads = |register: Register, mask: u8| match register.kind {
+    fn has_lanes(&self, register: Register, mask: u8) -> bool {
+        match register.kind {
             RegKind::Loop => self.is_within(&[Opcode::Loop]),
             kind => !self.is_tracked(kind) || self.has((kind, register.index), mask),
-        };
-        let index = operand.rel_addr.as_ref();
-        reads(operand.reg, lanes(operand.swizzle.0))
-            && index.is_none_or(|index| reads(index.reg, 1 << index.swizzle.0[0]))
+        }
+    }
+
+    /// Whether the register of a relative index, if there is one, has a value.
+    fn may_index(&self, index: Option<RelativeAddr>) -> bool {
+        index.is_none_or(|index| self.has_lanes(index.reg, 1 << index.swizzle.0[0]))
+    }
+
+    fn may_read(&self, operand: &SrcOperand) -> bool {
+        let lanes = |lanes: [u8; 4]| lanes.iter().fold(0, |mask, lane| mask | (1 << lane));
+        self.has_lanes(operand.reg, lanes(operand.swizzle.0)) && self.may_index(operand.rel_addr)
     }
 
     fn is_within(&self, starts: &[Opcode]) -> bool {
@@ -168,6 +174,10 @@ impl Written<'_> {
         let Some(dst) = instruction.dst else {
             return true;
         };
+        if dst.rel_addr.is_some() {
+            // Which output it writes is not known here, so none counts as written.
+            return self.may_index(dst.rel_addr);
+        }
         let name = (dst.reg.kind, dst.reg.index);
         match opcode {
             Opcode::TexKill if self.program.major > 1 => {
