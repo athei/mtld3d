@@ -25,10 +25,14 @@ const TYPE_INPUT: u32 = 1;
 const TYPE_CONST: u32 = 2;
 const TYPE_ADDR: u32 = 3;
 const TYPE_RASTOUT: u32 = 4;
+const TYPE_TEXCOORDOUT: u32 = 6;
 const TYPE_CONSTINT: u32 = 7;
 const TYPE_COLOROUT: u32 = 8;
-const TYPE_OUTPUT: u32 = 11;
 const TYPE_CONSTBOOL: u32 = 14;
+const TYPE_LOOP: u32 = 15;
+const TYPE_PREDICATE: u32 = 19;
+/// The bit of an operand token with a relative index.
+const RELATIVE: u32 = 1 << 13;
 
 const OP_NOP: u16 = 0;
 const OP_MOV: u16 = 1;
@@ -391,15 +395,15 @@ fn accept_sm_3_0_ps_header() {
 #[test]
 fn parse_sm_3_0_vs_with_named_output() {
     // vs_3_0 { dcl_position o0; mov o0, v0; }
-    // SM3 VS unifies its outputs under RegKind::Output (reg type 11);
+    // SM3 VS unifies its outputs under type 6, which SM2 has for oTN;
     // the dcl_position carries the semantic.
     let bc = [
         VS3_HEADER,
         opcode_token(OP_DCL, 2),
         0x8000_0000, // usage_token: Position
-        dst_token(TYPE_OUTPUT, 0, 0xF, false),
+        dst_token(TYPE_TEXCOORDOUT, 0, 0xF, false),
         opcode_token(OP_MOV, 2),
-        dst_token(TYPE_OUTPUT, 0, 0xF, false),
+        dst_token(TYPE_TEXCOORDOUT, 0, 0xF, false),
         src_token(TYPE_INPUT, 0, SWIZ_IDENTITY, 0),
         END_TOKEN,
     ];
@@ -413,12 +417,145 @@ fn parse_sm_3_0_vs_with_named_output() {
                 usage_index,
                 reg,
                 ..
-            } if reg.kind == RegKind::Output => Some((*usage, *usage_index, reg.index)),
+            } if reg.kind == RegKind::TexcoordOut => Some((*usage, *usage_index, reg.index)),
             _ => None,
         })
-        .expect("expected an Output dcl");
+        .expect("expected an output dcl");
     assert_eq!(dcl, (DeclUsage::Position, 0, 0));
     assert_eq!(prog.instructions.len(), 1);
+}
+
+#[test]
+fn an_output_of_vs_3_0_takes_a_relative_index() {
+    // vs_3_0 { mov o[aL + 3].xy, c1; (p0) mov o[aL + 3].xy, c1; }
+    let indexed = dst_token(TYPE_TEXCOORDOUT, 3, 0b0011, false) | RELATIVE;
+    let counter = src_token(TYPE_LOOP, 0, SWIZ_IDENTITY, 0);
+    let constant = src_token(TYPE_CONST, 1, SWIZ_IDENTITY, 0);
+    let bc = [
+        VS3_HEADER,
+        opcode_token(OP_MOV, 3),
+        indexed,
+        counter,
+        constant,
+        opcode_token(OP_MOV, 4) | (1 << 28),
+        indexed,
+        counter,
+        src_token(TYPE_PREDICATE, 0, SWIZ_IDENTITY, 0),
+        constant,
+        END_TOKEN,
+    ];
+    let prog = parse(&bc).expect("vs_3_0 may index its outputs");
+    let [plain, predicated] = prog.instructions.as_slice() else {
+        panic!("two instructions, not {:?}", prog.instructions);
+    };
+    for inst in [plain, predicated] {
+        let dst = inst.dst.expect("mov has dst");
+        assert_eq!((dst.reg.kind, dst.reg.index), (RegKind::TexcoordOut, 3));
+        assert_eq!(dst.write_mask, WriteMask(0b0011));
+        let index = dst.rel_addr.expect("the index");
+        assert_eq!((index.reg.kind, index.reg.index), (RegKind::Loop, 0));
+        assert_eq!(inst.srcs.len(), 1);
+        assert_eq!(inst.srcs[0].reg.kind, RegKind::Const);
+    }
+    assert!(plain.predicate.is_none());
+    let predicate = predicated.predicate.expect("the predicate");
+    assert_eq!(predicate.reg.kind, RegKind::Predicate);
+
+    assert_eq!(parse(&bc[..3]).unwrap_err(), DxsoError::Truncated);
+}
+
+/// Types 11, 12 and 13 go on where the eleven bits of a constant's number end.
+#[test]
+fn constants_past_c2047_have_register_types_of_their_own() {
+    let read = |header, kind, number| {
+        let bc = [
+            header,
+            opcode_token(OP_DEF, 5),
+            dst_token(kind, 0, 0xF, false),
+            0,
+            0,
+            0,
+            0,
+            opcode_token(OP_MOV, 2),
+            dst_token(TYPE_TEMP, 0, 0xF, false),
+            src_token(kind, number, SWIZ_IDENTITY, 0),
+            END_TOKEN,
+        ];
+        parse(&bc).expect("a constant")
+    };
+    for (kind, first) in [(TYPE_CONST, 0), (11, 2048), (12, 4096), (13, 6144)] {
+        for number in [0, 2047] {
+            let prog = read(VS3_HEADER, kind, number);
+            let reg = prog.instructions[0].srcs[0].reg;
+            assert_eq!((reg.kind, reg.index), (RegKind::Const, first + number));
+            let defined = prog.def_constants[0].reg;
+            assert_eq!((defined.kind, defined.index), (RegKind::Const, first));
+        }
+    }
+    let limited = |header, rows| {
+        let violation = read(header, 11, 5).constant_register_violation(rows);
+        violation.map(|violation| violation.to_string())
+    };
+    assert_eq!(limited(VS3_HEADER, 8192), None);
+    assert_eq!(
+        limited(VS3_HEADER, 256).as_deref(),
+        Some("vs_3_0 uses c2053, limit 256")
+    );
+    assert_eq!(
+        limited(PS3_HEADER, 8192).as_deref(),
+        Some("ps_3_0 uses c2053, limit 224")
+    );
+}
+
+#[test]
+fn no_other_destination_takes_a_relative_index() {
+    for (header, kind) in [
+        (VS_HEADER, TYPE_TEXCOORDOUT),
+        (VS3_HEADER, TYPE_TEMP),
+        (VS3_HEADER, TYPE_RASTOUT),
+        (PS3_HEADER, TYPE_COLOROUT),
+        (PS3_HEADER, TYPE_TEXCOORDOUT),
+    ] {
+        let bc = [
+            header,
+            opcode_token(OP_MOV, 3),
+            dst_token(kind, 0, 0xF, false) | RELATIVE,
+            src_token(TYPE_LOOP, 0, SWIZ_IDENTITY, 0),
+            src_token(TYPE_CONST, 0, SWIZ_IDENTITY, 0),
+            END_TOKEN,
+        ];
+        let error = parse(&bc).expect_err("a destination without an index");
+        assert_eq!(
+            error,
+            DxsoError::UnsupportedRelativeAddressing,
+            "{header:x}, type {kind}"
+        );
+    }
+}
+
+/// An index that is neither `a0` nor `aL` has no meaning to an emitter.
+#[test]
+fn an_output_takes_no_index_from_another_register() {
+    for (kind, is_taken) in [
+        (TYPE_LOOP, true),
+        (TYPE_ADDR, true),
+        (TYPE_TEMP, false),
+        (TYPE_CONST, false),
+        (TYPE_CONSTINT, false),
+        (11, false),
+    ] {
+        let bc = [
+            VS3_HEADER,
+            opcode_token(OP_MOV, 3),
+            dst_token(TYPE_TEXCOORDOUT, 1, 0xF, false) | RELATIVE,
+            src_token(kind, 0, 0x00, 0),
+            src_token(TYPE_CONST, 0, SWIZ_IDENTITY, 0),
+            END_TOKEN,
+        ];
+        let error = parse(&bc).err();
+        let expected = (!is_taken).then_some(DxsoError::UnsupportedRelativeAddressing);
+        assert_eq!(error, expected, "type {kind}");
+    }
 }
 
 #[test]

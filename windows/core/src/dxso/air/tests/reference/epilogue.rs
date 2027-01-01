@@ -184,7 +184,7 @@ fn semantics(program: &DxsoProgram) -> impl Iterator<Item = (DeclUsage, u16, Reg
             } => {
                 let is_output = matches!(
                     reg.kind,
-                    RegKind::Output | RegKind::RastOut | RegKind::AttrOut | RegKind::TexcoordOut
+                    RegKind::RastOut | RegKind::AttrOut | RegKind::TexcoordOut
                 );
                 let index = u16::try_from(usage_index).expect("a small index");
                 let names_none = (0..4).all(|lane| !mask.covers(lane));
@@ -282,16 +282,17 @@ impl<'a> Outputs<'a> {
         Some(row.map_or(Number::ZERO, |row| row[first_lane(mask)]))
     }
 
-    /// Whether an instruction of the shader names the fog output.
+    /// Whether an instruction of the shader names the fog output, or may by a relative index.
     fn writes_fog(&self) -> bool {
         let Some((register, mask)) = self.place(DeclUsage::Fog, 0) else {
             return false;
         };
         let lane = u8::try_from(first_lane(mask)).expect("a lane");
         self.program.all_instructions().any(|instruction| {
-            instruction
-                .dst
-                .is_some_and(|dst| dst.reg == register && dst.write_mask.covers(lane))
+            instruction.dst.is_some_and(|dst| {
+                let is_indexed = dst.rel_addr.is_some() && dst.reg.kind == register.kind;
+                (dst.reg == register || is_indexed) && dst.write_mask.covers(lane)
+            })
         })
     }
 

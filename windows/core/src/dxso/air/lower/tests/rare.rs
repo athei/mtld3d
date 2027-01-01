@@ -84,19 +84,16 @@ fn the_last_definition_past_the_hardware_file_counts() {
             .parse()
     };
     let inputs = Inputs::new(2);
-    // A device for hardware shaders has 256 constants and gives no reason for the refusal.
-    scene::refused("Create*Shader", || {
-        let once = agree_vertex("defined once", &shader(start.clone()), PLAIN, &inputs);
-        let twice = shader(start.define(300, [1.0; 4]));
-        let pixels = scene::draw_vertex(
-            &mut Emitter::new(),
-            &VertexShader::Program(&twice, PLAIN),
-            &inputs,
-        );
-        let pixels = pixels.expect("AIR");
-        reference::assert_vertices("defined twice", &twice, PLAIN, &inputs, &pixels);
-        assert!(pixels == once, "the first definition shows");
-    });
+    let once = agree_vertex("defined once", &shader(start.clone()), PLAIN, &inputs);
+    let twice = shader(start.define(300, [1.0; 4]));
+    let pixels = scene::draw_vertex(
+        &mut Emitter::new(),
+        &VertexShader::Program(&twice, PLAIN),
+        &inputs,
+    );
+    let pixels = pixels.expect("AIR");
+    reference::assert_vertices("defined twice", &twice, PLAIN, &inputs, &pixels);
+    assert!(pixels == once, "the first definition shows");
 }
 
 /// `texldd` hands Metal the slope along x before the one along y.

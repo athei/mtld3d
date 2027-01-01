@@ -341,14 +341,13 @@ fn elements(program: &DxsoProgram) -> impl Iterator<Item = Element> + '_ {
 
 /// The register kinds an SM3 vertex shader's outputs arrive under.
 ///
-/// The dcl carries the semantic whichever output kind the compiler picked:
-/// some ship `TexcoordOut` (`D3DSPR_OUTPUT` shares its type 6), others
-/// `Output`, `RastOut` or `AttrOut`, sometimes with overlapping indices, so
-/// registers are keyed on the kind as well as the index.
+/// They are `TexcoordOut`, whose type 6 `D3DSPR_OUTPUT` shares. The dcl
+/// carries the semantic for the two other output kinds too, so registers are
+/// keyed on the kind as well as the index.
 pub const fn is_output_kind(kind: RegKind) -> bool {
     matches!(
         kind,
-        RegKind::RastOut | RegKind::AttrOut | RegKind::TexcoordOut | RegKind::Output
+        RegKind::RastOut | RegKind::AttrOut | RegKind::TexcoordOut
     )
 }
 
@@ -442,11 +441,13 @@ impl VsOutputs {
         &self.extras
     }
 
-    /// Whether `dst` writes the lane that holds `FOG0`.
+    /// Whether `dst` writes the lane that holds `FOG0`, or may with a relative index.
     #[must_use]
     pub fn writes_fog(&self, dst: DstOperand) -> bool {
-        self.fog.is_some_and(|(reg, lane)| {
-            reg == (dst.reg.kind, dst.reg.index) && dst.write_mask.0 & lane.0 != 0
+        self.fog.is_some_and(|((kind, index), lane)| {
+            kind == dst.reg.kind
+                && (index == dst.reg.index || dst.rel_addr.is_some())
+                && dst.write_mask.0 & lane.0 != 0
         })
     }
 

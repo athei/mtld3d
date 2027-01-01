@@ -153,7 +153,7 @@ const TYPE_ADDR: u32 = 3;
 const TYPE_RASTOUT: u32 = 4;
 const TYPE_TEXCOORDOUT: u32 = 6;
 const TYPE_COLOROUT: u32 = 8;
-const TYPE_OUTPUT: u32 = 11;
+const TYPE_OUTPUT: u32 = 6;
 
 /// `dcl_<usage>_<index>` token: bit 31 set + usage bits 0..4 + index bits 16..19.
 fn dcl_usage_token(usage: u8, index: u8) -> u32 {
@@ -2289,7 +2289,7 @@ fn texldd_uses_gradientcube_for_cube_sampler() {
 #[test]
 fn sm3_vs_position_output_resolves_via_dcl() {
     // vs_3_0 { dcl_position o2; mov o2, v0; }
-    // SM3 unifies outputs under reg type 11 (RegKind::Output); the
+    // SM3 unifies outputs under reg type 6 (`D3DSPR_OUTPUT`); the
     // `dcl_position` carries the semantic — register index alone is not
     // sufficient (could be o0, o2, o7…).
     let bc = vec![
@@ -2312,12 +2312,9 @@ fn sm3_vs_position_output_resolves_via_dcl() {
 
 #[test]
 fn sm3_vs_outputs_via_texcoordout_kind_resolve_through_dcl() {
-    // WoW's HLSL compiler ships SM3 outputs as `RegKind::TexcoordOut`
-    // (D3DSPR_TEXCRDOUT, type 6) — the type aliases D3DSPR_OUTPUT in SM3,
-    // with the dcl carrying the actual semantic. The output map keys on
-    // (kind, index) so these resolve through the dcl; matching only
-    // `RegKind::Output` (type 11) would leave them to fall through the SM2
-    // default that maps TexcoordOut[0] to `out.texcoord0`, so a
+    // D3DSPR_OUTPUT of SM3 and D3DSPR_TEXCRDOUT share type 6, with the dcl
+    // carrying the actual semantic. The output map has to come ahead of the
+    // SM2 default that maps TexcoordOut[0] to `out.texcoord0`, or a
     // dcl_position output would never write clip-space position and the
     // geometry would collapse.
     //
@@ -2393,6 +2390,55 @@ fn sm3_vs_color_and_texcoord_outputs_resolve_via_dcl() {
         vs_msl.contains("out.texcoord2 = in.v0;"),
         "VS3 dcl_texcoord2 o5 → out.texcoord2:\n{vs_msl}"
     );
+}
+
+#[test]
+fn an_indexed_output_picks_one_of_the_declared_members() {
+    // vs_3_0 {
+    //     dcl_position o0; dcl_texcoord2 o1; dcl_color0 o3;
+    //     defi i0, 2, 0, 2, 0;
+    //     loop aL, i0; mov o[aL + 1].xy, c4; endloop
+    // }
+    let bc = vec![
+        VS3_HEADER,
+        opcode_token(OP_DCL, 2),
+        dcl_usage_token(DCL_POSITION, 0),
+        dst_token(TYPE_TEXCOORDOUT, 0, 0xF, false),
+        opcode_token(OP_DCL, 2),
+        dcl_usage_token(DCL_TEXCOORD, 2),
+        dst_token(TYPE_TEXCOORDOUT, 1, 0xF, false),
+        opcode_token(OP_DCL, 2),
+        dcl_usage_token(DCL_COLOR, 0),
+        dst_token(TYPE_TEXCOORDOUT, 3, 0xF, false),
+        opcode_token(OP_DEFI, 5),
+        dst_token(TYPE_CONSTINT, 0, 0xF, false),
+        2,
+        0,
+        2,
+        0,
+        opcode_token(OP_LOOP, 2),
+        src_token(TYPE_LOOP, 0, SWIZ_IDENTITY, 0),
+        src_token(TYPE_CONSTINT, 0, SWIZ_IDENTITY, 0),
+        opcode_token(OP_MOV, 3),
+        dst_token(TYPE_TEXCOORDOUT, 1, 0b0011, false) | (1 << 13),
+        src_token(TYPE_LOOP, 0, SWIZ_IDENTITY, 0),
+        src_token(TYPE_CONST, 4, SWIZ_IDENTITY, 0),
+        opcode_token(OP_ENDLOOP, 0),
+        END_TOKEN,
+    ];
+    let vs = parse(&bc).expect("VS3 parse");
+    let vs_msl = emit_vs_programmable(&vs).expect("emit VS3");
+    for line in [
+        "float4 _indexed = vs_c[4];",
+        "switch (aL_0 + 1) {",
+        "case 0:\n    out.position.xy = (_indexed).xy;\n    break;",
+        "case 1:\n    out.texcoord2.xy = (_indexed).xy;\n    break;",
+        "case 3:\n    out.color0.xy = (_indexed).xy;\n    break;",
+    ] {
+        assert!(vs_msl.contains(line), "no {line:?} in:\n{vs_msl}");
+    }
+    assert!(!vs_msl.contains("case 2:"), "o2 is not declared:\n{vs_msl}");
+    metal_compile_or_fail(&vs_msl);
 }
 
 #[test]

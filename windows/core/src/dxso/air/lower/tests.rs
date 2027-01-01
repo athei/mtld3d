@@ -22,6 +22,7 @@ mod centroid;
 mod cost;
 mod flow;
 mod forms;
+mod indexed_outputs;
 #[cfg(target_os = "macos")]
 mod killed;
 #[cfg(target_os = "macos")]

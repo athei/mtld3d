@@ -29,12 +29,7 @@ const SHARED: usize = 16;
 pub const PLACES: usize = FIXED + EXTRAS + SHARED;
 
 /// The kinds an output register of model 3 has, whatever its semantic.
-const OUTPUT_KINDS: [RegKind; 4] = [
-    RegKind::RastOut,
-    RegKind::AttrOut,
-    RegKind::TexcoordOut,
-    RegKind::Output,
-];
+const OUTPUT_KINDS: [RegKind; 3] = [RegKind::RastOut, RegKind::AttrOut, RegKind::TexcoordOut];
 
 /// Brings the number of a vertex, below 2^32 and at most that as a `float`, to one half or less.
 const ROUND_SHARE: f32 = 0.5 / 4_294_967_296.0;
@@ -316,6 +311,22 @@ impl Outputs {
             (RegKind::TexcoordOut, 0..FILE) => Ok(Some(TEXCOORD + index)),
             _ => Err(NOT_WRITABLE),
         }
+    }
+
+    /// The place of each declared register of a kind, for a write to the lanes `mask` of any.
+    pub fn indexed_places(&mut self, kind: RegKind, mask: u8) -> [Option<usize>; FILE] {
+        let first = output_register(Register { kind, index: 0 });
+        let Some((linkage, first)) = self.linkage.as_ref().zip(first) else {
+            return [None; FILE];
+        };
+        let registers = first..first + FILE;
+        self.writes_fog |= linkage
+            .fog
+            .is_some_and(|(fog, lane)| registers.contains(&fog) && mask & lane != 0);
+        std::array::from_fn(|index| {
+            let place = linkage.places[first + index];
+            (place != UNDECLARED).then_some(place.into())
+        })
     }
 }
 

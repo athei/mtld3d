@@ -17,7 +17,10 @@ use std::{
 
 pub use device::Draw;
 use device::{Answer, Device, REFUSED};
-use mtld3d_types::{D3DRS_ALPHAFUNC, D3DRS_ALPHAREF, D3DRS_ALPHATESTENABLE};
+use mtld3d_types::{
+    D3DRS_ALPHAFUNC, D3DRS_ALPHAREF, D3DRS_ALPHATESTENABLE, MAX_SOFTWARE_VERTEX_SHADER_CONST,
+    MAX_VERTEX_SHADER_CONST,
+};
 use shaders::{
     Measured, Placed, VERTEX_FLOATS, declared_as_bound, feeding, measuring, placed, showing,
 };
@@ -35,7 +38,7 @@ use super::{
     image,
 };
 use crate::dxso::{
-    Declaration, DxsoProgram, RegKind, VariantFlags, VariantKey, VsSamplerKinds,
+    Declaration, DxsoProgram, RegKind, ShaderType, VariantFlags, VariantKey, VsSamplerKinds,
     air::{AirError, Emitter},
     bound_sampler_type,
 };
@@ -427,11 +430,16 @@ impl Devices {
 
     /// As [`Self::new`], with targets of another width and height.
     pub fn with_targets(side: usize) -> Self {
-        let reference = Device::reference(side);
+        Self::with_constants(side, MAX_VERTEX_SHADER_CONST)
+    }
+
+    /// As [`Self::with_targets`], with `rows` float constants for a vertex shader.
+    fn with_constants(side: usize, rows: u32) -> Self {
+        let reference = Device::reference(side, rows);
         let reference = reference
             .unwrap_or_else(|error| panic!("this Windows has no reference rasterizer: {error}"));
         Self {
-            warp: Some(Device::warp(side)),
+            warp: Some(Device::warp(side, rows)),
             reference,
         }
     }
@@ -440,13 +448,25 @@ impl Devices {
     fn hardware() -> Self {
         Self {
             warp: None,
-            reference: Device::warp(PIXEL_SIZE),
+            reference: Device::warp(PIXEL_SIZE, MAX_VERTEX_SHADER_CONST),
         }
     }
 
     /// The devices that judge a shader, one that is `written` for its instructions or a random one.
+    ///
+    /// A vertex shader that names a constant past `c255` runs in software, where
+    /// D3D9 has such constants.
     fn of(program: &DxsoProgram, is_written: bool) -> Self {
-        let devices = Self::new();
+        let is_large = program.shader_type == ShaderType::Vertex
+            && program
+                .max_float_register()
+                .is_some_and(|index| u32::from(index) >= MAX_VERTEX_SHADER_CONST);
+        let rows = if is_large {
+            MAX_SOFTWARE_VERTEX_SHADER_CONST
+        } else {
+            MAX_VERTEX_SHADER_CONST
+        };
+        let devices = Self::with_constants(PIXEL_SIZE, rows);
         let is_left_out = crashes_warp(program) || is_written && misleads_warp(program);
         let warp = devices.warp.filter(|_| !is_left_out);
         Self { warp, ..devices }

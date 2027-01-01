@@ -36,7 +36,9 @@ const MAX_ROUNDS: i32 = 255;
 /// The longest shader has 32768. The limit stops calls of calls that would
 /// expand to an endless one.
 const MAX_STEPS: u32 = 1 << 20;
-/// Words with a bit per label; an operand token names one of 2048.
+/// Words with a bit per label.
+///
+/// The parser takes no other register for one, and a token names 2048 of a kind.
 const LABEL_WORDS: usize = 2048 / 64;
 
 const NOT_CLOSED: AirError = AirError::Unsupported("a block without its end");
@@ -283,7 +285,7 @@ impl<'a> Lowering<'a> {
                 self.instruction(inst)?;
             } else {
                 // The fog factor counts as written wherever the write is.
-                self.target(inst);
+                self.note_writes(inst, &mut [0; REGISTERS]);
             }
             self.check_size()?;
         }
@@ -836,31 +838,35 @@ impl<'a> Lowering<'a> {
                         leaves_unevenly |= self.find_writes(body, written, seen, calls + 1)?;
                     }
                 }
-                _ => {
-                    if let Some((register, mask)) = self.target(inst) {
-                        written[register] |= mask;
-                    }
-                }
+                _ => self.note_writes(inst, written),
             }
         }
         Ok(leaves_unevenly)
     }
 
-    /// The register and the lanes an instruction writes, also under a predicate.
+    /// Add the lanes an instruction writes to those of each register, also under a predicate.
     ///
-    /// `None` for one that writes nothing or that the lowering refuses.
-    fn target(&mut self, inst: &Instruction) -> Option<(usize, u8)> {
+    /// One that writes nothing or that the lowering refuses adds none, and one
+    /// with a relative index adds those of every register it may write.
+    fn note_writes(&mut self, inst: &Instruction, written: &mut [u8; REGISTERS]) {
         let dst = inst.dst.filter(|_| inst.opcode != Opcode::TexKill);
         if inst.opcode == Opcode::SetP {
-            return Some((PREDICATE, dst.map_or(0b1111, |dst| dst.write_mask.0)));
+            written[PREDICATE] |= dst.map_or(0b1111, |dst| dst.write_mask.0);
+            return;
         }
-        let dst = dst?;
+        let Some(dst) = dst else {
+            return;
+        };
         let mask = dst.write_mask.0;
-        if dst.reg.kind == RegKind::Addr && matches!(self.interface, Interface::Vertex(_)) {
-            return Some((ADDRESS, mask));
+        if dst.rel_addr.is_some() {
+            for place in self.indexed_places(dst).into_iter().flatten() {
+                written[place] |= mask;
+            }
+        } else if dst.reg.kind == RegKind::Addr && matches!(self.interface, Interface::Vertex(_)) {
+            written[ADDRESS] |= mask;
+        } else if let Ok(Some(place)) = self.place(dst.reg, mask) {
+            written[place] |= mask;
         }
-        let place = self.place(dst.reg, mask).ok()??;
-        Some((place, mask))
     }
 }
 
